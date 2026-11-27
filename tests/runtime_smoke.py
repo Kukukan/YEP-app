@@ -10,6 +10,7 @@ import tkinter as tk
 from typing import List
 
 from config import APP_DATA_DIR, MUSIC_DIR
+from app import create_main_window
 from services.audio_service import MciAudioService
 from services.music_download_service import MusicDownloadService
 from services.music_library import MusicLibrary, get_audio_duration
@@ -18,9 +19,6 @@ from services.video_service import (
     VIDEO_WIDTH,
     read_video_frame,
 )
-from ui.main_window import MainWindow
-
-
 def run_audio_and_media_test() -> None:
     library = MusicLibrary(MUSIC_DIR)
     downloader = MusicDownloadService(library)
@@ -122,8 +120,25 @@ def run_ui_test() -> None:
     root = tk.Tk()
     root.withdraw()
     try:
-        MainWindow(root)
+        app = create_main_window(root)
         root.update_idletasks()
+        expected_indices = [
+            index
+            for index, path in enumerate(app.local_files[app.current_session])
+            if path is not None
+        ]
+        if app.visible_track_indices != expected_indices:
+            raise SystemExit("The UI track list does not match downloaded music files")
+        if app.track_listbox.size() != len(expected_indices):
+            raise SystemExit("The UI displays tracks without downloaded files")
+        if app.replace_track_btn.cget("text") != "📂 Thay bằng file nhạc có sẵn":
+            raise SystemExit("The local track replacement control did not initialize")
+        if app.video_toggle_btn.cget("text") != "▶ Phát Video":
+            raise SystemExit("The video play/pause control did not initialize")
+        if app.video_import_btn.cget("text") != "📥 Import Video":
+            raise SystemExit("The video import control did not initialize")
+        if app.video_listbox.size() != len(app.video_playlist):
+            raise SystemExit("The video list does not match imported media")
         image = tk.PhotoImage(data=b"P6\n1 1\n255\n\x00\x00\x00", format="PPM")
         if image.width() != 1 or image.height() != 1:
             raise SystemExit("Tk could not render a PPM frame")
@@ -155,12 +170,19 @@ def run_video_test() -> None:
                 "lavfi",
                 "-i",
                 "testsrc=size=160x90:rate=15",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=44100",
                 "-t",
-                "1",
+                "5",
                 "-c:v",
                 "mpeg4",
+                "-c:a",
+                "aac",
                 "-pix_fmt",
                 "yuv420p",
+                "-shortest",
                 "-y",
                 video_path,
             ],
@@ -174,17 +196,31 @@ def run_video_test() -> None:
 
         root = tk.Tk()
         root.withdraw()
-        app = MainWindow(root)
+        app = create_main_window(root)
         app.video_service.ffmpeg_path = ffmpeg
+        app.video_audio_service.set_volume(0)
+        app._show_projector_window = lambda: None
         rendered = {"frame": False}
+        finish_scheduled = {"value": False}
+        original_on_frame = app.video_controller.on_frame
+
+        def observe_frame(frame):
+            original_on_frame(frame)
+            rendered["frame"] = True
+            if not finish_scheduled["value"]:
+                finish_scheduled["value"] = True
+                root.after_idle(finish)
+
+        app.video_controller.on_frame = observe_frame
         app.play_video(video_path)
 
         def finish() -> None:
-            rendered["frame"] = getattr(app.video_label, "image", None) is not None
+            if not root.winfo_exists():
+                return
             app.stop_video()
             root.quit()
 
-        root.after(1500, finish)
+        root.after(10000, finish)
         root.mainloop()
         if not rendered["frame"]:
             raise SystemExit("The video playback pipeline did not render a frame")

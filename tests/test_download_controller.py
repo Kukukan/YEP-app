@@ -87,6 +87,5 @@ class DownloadControllerTests(unittest.TestCase):
         self.assertIn(("downloaded", "session", 1, True), view.calls)
         self.assertFalse(controller.active)
 
-
 if __name__ == "__main__":
     unittest.main()

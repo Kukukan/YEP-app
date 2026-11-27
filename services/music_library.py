@@ -1,9 +1,16 @@
 import os
+import shutil
 from typing import Dict, List, Optional, Protocol, Tuple
 
 from mutagen import File as MutagenFile, MutagenError
 
-from domain import Session, Track, is_track_duration_valid
+from domain import (
+    MAX_SESSION_DURATION_SECONDS,
+    Session,
+    Track,
+    is_track_duration_valid,
+    is_track_title_valid,
+)
 
 
 class MusicLibraryPort(Protocol):
@@ -19,6 +26,14 @@ class MusicLibraryPort(Protocol):
 
     def get_track_duration(self, path: str) -> Optional[float]: ...
 
+    def replace_track_file(
+        self,
+        session_key: str,
+        track_index: int,
+        source_path: str,
+        tracks: List[Track],
+    ) -> str: ...
+
 
 def get_audio_duration(path: str) -> Optional[float]:
     try:
@@ -27,6 +42,25 @@ def get_audio_duration(path: str) -> Optional[float]:
         return float(duration) if duration is not None else None
     except (OSError, MutagenError, AttributeError, TypeError, ValueError):
         return None
+
+
+def is_suitable_track_file(path: str, track: Track) -> bool:
+    title = os.path.splitext(os.path.basename(path))[0]
+    manual_override = is_manual_override_file(path)
+    return (manual_override or is_track_title_valid(title, track)) and is_track_duration_valid(
+        get_audio_duration(path),
+        track,
+        track.get("fallback_max_dur", track["max_dur"]),
+    )
+
+
+def is_manual_override_file(path: str) -> bool:
+    prefix, separator, remainder = os.path.basename(path).partition("_")
+    return bool(
+        separator
+        and prefix.isdigit()
+        and remainder.casefold().startswith("manual_")
+    )
 
 
 def map_session_files(folder: str, tracks: List[Track]) -> List[Optional[str]]:
@@ -48,23 +82,28 @@ def map_session_files(folder: str, tracks: List[Track]) -> List[Optional[str]]:
 
     for index, candidates in enumerate(numbered):
         if candidates:
+            manual = [
+                path
+                for path in candidates
+                if is_manual_override_file(path)
+                and is_suitable_track_file(path, tracks[index])
+            ]
+            if manual:
+                slots[index] = max(manual, key=os.path.getmtime)
+                continue
             valid = [
                 path
                 for path in candidates
-                if is_track_duration_valid(
-                    get_audio_duration(path),
-                    tracks[index],
-                    tracks[index].get("fallback_max_dur", tracks[index]["max_dur"]),
-                )
+                if is_suitable_track_file(path, tracks[index])
             ]
-            slots[index] = max(valid or candidates, key=os.path.getmtime)
+            if valid:
+                slots[index] = max(valid, key=os.path.getmtime)
 
     for path in unnumbered:
-        try:
-            index = slots.index(None)
-        except ValueError:
-            break
-        slots[index] = path
+        for index, track in enumerate(tracks):
+            if slots[index] is None and is_suitable_track_file(path, track):
+                slots[index] = path
+                break
     return slots
 
 
@@ -92,11 +131,75 @@ class MusicLibrary:
         return files_by_session, durations_by_session
 
     def is_valid_track(self, path: str, track: Track) -> bool:
-        return is_track_duration_valid(
-            get_audio_duration(path),
-            track,
-            track.get("fallback_max_dur", track["max_dur"]),
+        return is_suitable_track_file(path, track)
+
+    def replace_track_file(
+        self,
+        session_key: str,
+        track_index: int,
+        source_path: str,
+        tracks: List[Track],
+    ) -> str:
+        if type(track_index) is not int or not 0 <= track_index < len(tracks):
+            raise ValueError("Invalid session track index")
+        source_path = os.path.abspath(source_path)
+        if not os.path.isfile(source_path):
+            raise FileNotFoundError(source_path)
+        extension = os.path.splitext(source_path)[1].lower()
+        if extension not in (".mp3", ".wav"):
+            raise ValueError("Chỉ hỗ trợ file MP3 hoặc WAV.")
+
+        track = tracks[track_index]
+        duration = get_audio_duration(source_path)
+        if duration is None:
+            raise ValueError("Không đọc được thời lượng file nhạc đã chọn.")
+
+        output_folder = os.path.join(self.music_root, session_key)
+        os.makedirs(output_folder, exist_ok=True)
+        existing_files = map_session_files(output_folder, tracks)
+        other_duration = sum(
+            get_audio_duration(path) or 0
+            for index, path in enumerate(existing_files)
+            if index != track_index and path
         )
+        maximum_duration = min(
+            track.get("fallback_max_dur", track["max_dur"]),
+            MAX_SESSION_DURATION_SECONDS - other_duration,
+        )
+        if maximum_duration < track["min_dur"]:
+            raise ValueError(
+                "Không còn đủ thời lượng trong giới hạn 30 phút "
+                "để thay bài này."
+            )
+        if not is_track_duration_valid(duration, track, maximum_duration):
+            raise ValueError(
+                f"File phải dài từ {track['min_dur'] // 60} đến "
+                f"{maximum_duration // 60} phút để giữ tổng session "
+                "không quá 30 phút."
+            )
+
+        source_name = os.path.basename(source_path)
+        stem, extension = os.path.splitext(source_name)
+        filename = f"{track_index + 1:02d}_manual_{stem[:180]}{extension}"
+        destination = os.path.join(output_folder, filename)
+        suffix = 2
+        while os.path.exists(destination) and os.path.normcase(
+            destination
+        ) != os.path.normcase(source_path):
+            filename = f"{track_index + 1:02d}_manual_{stem[:170]} ({suffix}){extension}"
+            destination = os.path.join(output_folder, filename)
+            suffix += 1
+
+        if os.path.normcase(destination) == os.path.normcase(source_path):
+            return destination
+        try:
+            shutil.copy2(source_path, destination)
+            os.utime(destination, None)
+        except OSError:
+            if os.path.exists(destination):
+                os.remove(destination)
+            raise
+        return destination
 
     @staticmethod
     def get_track_duration(path: str) -> Optional[float]:

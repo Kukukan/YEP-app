@@ -3,7 +3,26 @@
 import sys
 import tkinter as tk
 
+from config import MUSIC_DIR, VIDEO_DIR
+from services.audio_service import MciAudioService
+from services.music_download_service import MusicDownloadService
+from services.music_library import MusicLibrary
+from services.video_library import VideoLibrary
+from services.video_service import VideoPlaybackService
 from ui.main_window import MainWindow
+
+
+def create_main_window(root: tk.Tk) -> MainWindow:
+    music_library = MusicLibrary(MUSIC_DIR)
+    return MainWindow(
+        root,
+        audio_service=MciAudioService(),
+        music_library=music_library,
+        downloader=MusicDownloadService(music_library),
+        video_service=VideoPlaybackService(),
+        video_audio_service=MciAudioService("yepvideo"),
+        video_library=VideoLibrary(VIDEO_DIR),
+    )
 
 
 def main() -> None:
@@ -14,7 +33,7 @@ def main() -> None:
         return
 
     root = tk.Tk()
-    MainWindow(root)
+    create_main_window(root)
     root.mainloop()
 
 
