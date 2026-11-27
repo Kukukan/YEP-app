@@ -32,8 +32,8 @@ Build nên dùng cùng phiên bản Windows/Python cho từng đợt phát hành
 EXE trên máy Windows sạch trước khi gửi cho khách hàng.
 
 ## Cấu trúc mã nguồn
-- `app.py`: entry point mỏng, khởi chạy UI hoặc chuyển lệnh smoke-test.
-- `config.py`: xác định thư mục media theo working directory lúc chạy app.
+- `app.py`: composition root, nối các service với UI và khởi chạy app/smoke-test.
+- `config.py`: chỉ xác định thư mục media theo working directory lúc chạy app.
 - `ui/main_window.py`: dựng giao diện, nhận thao tác và cập nhật trạng thái hiển thị.
 - `domain.py`: cấu hình session, kiểu dữ liệu và quy tắc playlist/thời lượng.
 - `controllers/playback_controller.py`: xử lý lệnh phát/tạm dừng/dừng và thời điểm hết bài.
@@ -42,7 +42,9 @@ EXE trên máy Windows sạch trước khi gửi cho khách hàng.
 - `services/audio_service.py`: giao tiếp MCI với Windows.
 - `services/music_library.py`: đọc thời lượng và ánh xạ file nhạc theo session.
 - `services/music_download_service.py`: tìm và tải nhạc qua yt-dlp.
-- `services/video_service.py`: khởi chạy ffmpeg và đọc frame video.
+- `services/video_library.py`: quét, import và sao chép video vào thư viện.
+- `services/video_service.py`: khởi chạy ffmpeg, trích tiếng và đọc frame video.
+- `services/display_service.py`: phát hiện màn hình phụ trên Windows.
 - `tests/`: unit tests và smoke tests chạy độc lập khỏi app core.
 
 ## 6 Session - CHỈ NHẠC NỀN
@@ -65,6 +67,11 @@ Trong app này chỉ cần:
 - Double-click vào bài trong Playlist bên trái
 - Hoặc bấm nút ⏭ / ⏮ ở panel ĐIỀU KHIỂN
 - Hoặc phím `←` / `→` trên laptop
+- Để dùng file nhạc khác có sẵn trên máy: chọn bài trong Playlist rồi bấm
+  **📂 Thay bằng file nhạc có sẵn** và chọn file MP3/WAV. App sao chép file vào
+  đúng thư mục session, thay file đang liên kết ở slot đó và giữ file cũ làm dự
+  phòng. App kiểm tra thời lượng và giới hạn tổng session 30 phút; vì bạn chủ
+  động chọn file nên bộ lọc tên bài/genre tự động không áp dụng cho file này.
 
 ## Chỉnh volume nấc 5%
 - Nút `- 5%` / `+ 5%` trên app
@@ -74,13 +81,36 @@ Trong app này chỉ cần:
 ## Tải nhạc tự động
 - Bấm `Tải nhạc Session này` hoặc `Tải TẤT CẢ 6 Session`
 - Mỗi session có 6 bài, mỗi bài 3-5 phút; tổng playlist mục tiêu là 18-30 phút.
-- Nếu không tìm thấy kết quả trong khoảng chuẩn, app mở rộng tìm kiếm đến tối đa
-  6 phút cho track đó, nhưng luôn giữ tổng playlist trong giới hạn 30 phút.
+- App tìm toàn bộ kết quả tải được trong khoảng chuẩn 3-5 phút trước. Chỉ khi
+  không có kết quả nào tải được, app mới mở rộng từng bước 30 giây (5:01-5:30,
+  rồi 5:31-6:00), tối đa 6 phút và vẫn giữ tổng playlist trong giới hạn 30 phút.
+- Truy vấn được tinh chỉnh theo từng session (chào mừng, vinh danh, trò chơi,
+  quay thưởng, khai tiệc). Mỗi session có từ khóa liên quan bắt buộc và danh
+  sách thể loại cần loại riêng; tiêu đề chung chung không thể hiện sự liên quan
+  cũng bị ẩn. App lọc thêm các nội dung như sinh nhật, thiếu nhi, karaoke/lời
+  bài hát, nhạc phim, thể thao, EDM/rap lệch session hoặc nhạc ngủ/thiền.
+- Bộ lọc tải tự động dựa trên tiêu đề file/kết quả tìm kiếm; app không phân tích
+  âm thanh bằng mô hình nhận diện thể loại. Hãy kiểm tra bài nghe thử trước khi
+  sử dụng sự kiện; có thể chọn file riêng cho từng bài bằng nút thay file.
+- File cũ không phù hợp sẽ được ẩn khỏi playlist và không bị xóa; bấm tải lại
+  để tìm bài thay thế phù hợp.
 - App hiển thị tên file/thời lượng thực tế và ánh xạ tiền tố `01`-`06` vào đúng thứ tự bài trong thư mục session.
+- Playlist trên giao diện chỉ hiện file hợp lệ đã có; bài chưa tải hoặc không đạt thời lượng sẽ không xuất hiện.
 - Bài cũ không đạt thời lượng sẽ được tải lại; file cũ vẫn được giữ và app ưu tiên bản hợp lệ mới.
+- File thay thủ công được ưu tiên cho đúng slot và được giữ nguyên qua các lần tải session.
 - Nhạc được lưu vào `media/music/khai_mac`, `media/music/trao_thuong`, `media/music/game1`, `media/music/game2`, `media/music/quay_thuong`, `media/music/khai_tiec`
 - Lần sau mở app là phát offline.
 
 ## Video nền
-- Bấm `Mở Video Nền` để chọn file MP4
-- Bấm `DỪNG VIDEO (Esc)` để cắt video khi Leader nói.
+- Bấm `Import Video` để chọn nhiều file cùng lúc; app chép chúng vào
+  `media/videos` và đưa vào danh sách, không tự phát.
+- Chọn video trong danh sách rồi bấm `▶ Phát Video`. Nếu máy chiếu/màn hình
+  thứ hai được Windows nhận diện, hình chạy toàn màn hình trên đó, còn app điều
+  khiển vẫn ở màn laptop. Nếu không có màn hình thứ hai, video chạy trong app.
+- Tiếng video phát qua đầu ra âm thanh mặc định Windows. Hãy đặt loa kéo làm
+  thiết bị phát mặc định trong Windows trước khi chạy video; thanh âm lượng
+  trong app điều chỉnh tiếng video.
+- Nhạc nền đang phát sẽ tạm dừng khi video bắt đầu và tự tiếp tục khi video
+  dừng hoặc kết thúc. Video hết sẽ chờ thao tác; dùng `⏭ Kế tiếp` để phát clip
+  sau, `⏮ Trước` để quay lại, `⏸ Tạm dừng Video` để tạm dừng/tiếp tục.
+- Bấm `DỪNG VIDEO (Esc)` để dừng video và trở về màn hình app.

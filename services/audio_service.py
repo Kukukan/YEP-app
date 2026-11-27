@@ -24,9 +24,9 @@ class AudioPlayer(Protocol):
 
 
 class MciAudioService:
-    def __init__(self):
+    def __init__(self, alias="yepmusic"):
         self.volume = 0.5
-        self._alias = "yepmusic"
+        self._alias = alias
         self._open = False
         try:
             self._winmm = ctypes.windll.winmm

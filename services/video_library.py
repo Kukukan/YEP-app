@@ -1,0 +1,64 @@
+import os
+import shutil
+from dataclasses import dataclass
+from typing import List, Protocol
+
+
+VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".avi")
+
+
+@dataclass(frozen=True)
+class VideoImportFailure:
+    filename: str
+    error: OSError
+
+
+@dataclass
+class VideoImportResult:
+    imported_paths: List[str]
+    failures: List[VideoImportFailure]
+
+
+class VideoLibraryPort(Protocol):
+    def list_videos(self) -> List[str]: ...
+
+    def import_files(self, paths: List[str]) -> VideoImportResult: ...
+
+
+class VideoLibrary:
+    def __init__(self, video_root: str):
+        self.video_root = video_root
+
+    def list_videos(self) -> List[str]:
+        os.makedirs(self.video_root, exist_ok=True)
+        return [
+            os.path.join(self.video_root, filename)
+            for filename in sorted(os.listdir(self.video_root), key=str.casefold)
+            if filename.lower().endswith(VIDEO_EXTENSIONS)
+            and os.path.isfile(os.path.join(self.video_root, filename))
+        ]
+
+    def import_files(self, paths: List[str]) -> VideoImportResult:
+        os.makedirs(self.video_root, exist_ok=True)
+        imported_paths = []
+        failures = []
+
+        for path in paths:
+            source = os.path.abspath(path)
+            destination = os.path.join(self.video_root, os.path.basename(source))
+            if os.path.normcase(source) != os.path.normcase(destination):
+                stem, extension = os.path.splitext(destination)
+                suffix = 2
+                while os.path.exists(destination):
+                    destination = f"{stem} ({suffix}){extension}"
+                    suffix += 1
+                try:
+                    shutil.copy2(source, destination)
+                except OSError as error:
+                    failures.append(
+                        VideoImportFailure(os.path.basename(source), error)
+                    )
+                    continue
+            imported_paths.append(destination)
+
+        return VideoImportResult(imported_paths, failures)

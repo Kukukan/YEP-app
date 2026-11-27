@@ -82,14 +82,16 @@ class DownloadController:
             for key in keys:
                 session = self.sessions[key]
                 self.schedule(0, lambda item=session: self.view.on_session_started(item))
+                progress = lambda text: self.schedule(
+                    0,
+                    lambda message=text: self.view.on_download_progress(message),
+                )
+                output_folder = os.path.join(self.music_root, key)
                 result = self.service.download_session(
                     session,
-                    os.path.join(self.music_root, key),
+                    output_folder,
                     ffmpeg_path,
-                    on_track_progress=lambda text: self.schedule(
-                        0,
-                        lambda message=text: self.view.on_download_progress(message),
-                    ),
+                    on_track_progress=progress,
                 )
                 self.schedule(0, self.view.on_library_updated)
                 self.schedule(

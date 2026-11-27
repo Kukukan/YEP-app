@@ -2,15 +2,19 @@ import io
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from domain import (
     SESSIONS,
+    is_track_title_valid,
     select_video_in_duration_range,
     should_advance_track,
 )
 from services.music_library import map_session_files
 from services.video_service import (
     VIDEO_FRAME_SIZE,
+    VIDEO_HEIGHT,
+    VIDEO_WIDTH,
     read_video_frame,
 )
 
@@ -47,6 +51,76 @@ class SelectVideoDurationTests(unittest.TestCase):
             entry["webpage_url"],
         )
 
+    def test_skips_off_topic_result_titles(self):
+        entries = [
+            {
+                "id": "birthday001",
+                "title": "Happy Birthday Celebration",
+                "duration": 240,
+            },
+            {
+                "id": "awardmusic1",
+                "title": "Elegant Award Ceremony Fanfare",
+                "duration": 240,
+            },
+        ]
+
+        self.assertEqual(
+            select_video_in_duration_range(
+                entries,
+                180,
+                300,
+                ["birthday", "sinh nhật"],
+            ),
+            "https://www.youtube.com/watch?v=awardmusic1",
+        )
+
+    def test_requires_titles_when_relevance_filters_are_enabled(self):
+        entry = {
+            "id": "untitled001",
+            "duration": 240,
+        }
+
+        self.assertIsNone(
+            select_video_in_duration_range(
+                [entry],
+                180,
+                300,
+                ["birthday"],
+            )
+        )
+
+    def test_requires_session_relevance_and_rejects_bad_genre_titles(self):
+        track = SESSIONS["game1"]["tracks"][0]
+        entries = [
+            {
+                "id": "genericmusic01",
+                "title": "Generic Royalty Free Background Music",
+                "duration": 240,
+            },
+            {
+                "id": "birthdayquiz01",
+                "title": "Happy Birthday Quiz Show Challenge",
+                "duration": 240,
+            },
+            {
+                "id": "quizmusic01",
+                "title": "Energetic Quiz Show Challenge Instrumental",
+                "duration": 240,
+            },
+        ]
+
+        self.assertEqual(
+            select_video_in_duration_range(
+                entries,
+                track["min_dur"],
+                track["max_dur"],
+                track["exclude_terms"],
+                track["relevance_terms"],
+            ),
+            "https://www.youtube.com/watch?v=quizmusic01",
+        )
+
 
 class ReadVideoFrameTests(unittest.TestCase):
     def test_reads_rgb_frame_and_builds_tk_ppm_data(self):
@@ -54,7 +128,8 @@ class ReadVideoFrameTests(unittest.TestCase):
 
         self.assertEqual(
             read_video_frame(io.BytesIO(frame_data)),
-            b"P6\n520 260\n255\n" + frame_data,
+            f"P6\n{VIDEO_WIDTH} {VIDEO_HEIGHT}\n255\n".encode("ascii")
+            + frame_data,
         )
 
     def test_discards_incomplete_frame(self):
@@ -77,7 +152,11 @@ class SessionPlaylistTests(unittest.TestCase):
                 open(os.path.join(folder, name), "wb").close()
 
             tracks = [{"min_dur": 180, "max_dur": 300} for _ in range(4)]
-            slots = map_session_files(folder, tracks)
+            with patch(
+                "services.music_library.get_audio_duration",
+                return_value=240,
+            ):
+                slots = map_session_files(folder, tracks)
 
             self.assertEqual(os.path.basename(slots[0]), "01_first.mp3")
             self.assertIsNone(slots[1])
@@ -90,11 +169,145 @@ class SessionPlaylistTests(unittest.TestCase):
                 open(os.path.join(folder, name), "wb").close()
 
             tracks = [{"min_dur": 180, "max_dur": 300} for _ in range(3)]
-            slots = map_session_files(folder, tracks)
+            with patch(
+                "services.music_library.get_audio_duration",
+                return_value=240,
+            ):
+                slots = map_session_files(folder, tracks)
 
             self.assertEqual(os.path.basename(slots[0]), "01_first.mp3")
             self.assertEqual(os.path.basename(slots[1]), "loose.mp3")
             self.assertIsNone(slots[2])
+
+    def test_only_duration_valid_tracks_are_mapped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            names = [
+                "01_too_long.mp3",
+                "02_extended_track.mp3",
+                "not_long_enough.mp3",
+            ]
+            for name in names:
+                open(os.path.join(folder, name), "wb").close()
+
+            durations = {
+                "01_too_long.mp3": 400,
+                "02_extended_track.mp3": 330,
+                "not_long_enough.mp3": 120,
+            }
+            tracks = [
+                {
+                    "min_dur": 180,
+                    "max_dur": 300,
+                    "fallback_max_dur": 360,
+                }
+                for _ in range(3)
+            ]
+            with patch(
+                "services.music_library.get_audio_duration",
+                side_effect=lambda path: durations[os.path.basename(path)],
+            ):
+                slots = map_session_files(folder, tracks)
+
+            self.assertIsNone(slots[0])
+            self.assertEqual(os.path.basename(slots[1]), "02_extended_track.mp3")
+            self.assertIsNone(slots[2])
+
+    def test_off_topic_local_tracks_are_not_mapped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("01_Happy Birthday.mp3", "02_Award Fanfare.mp3"):
+                open(os.path.join(folder, name), "wb").close()
+
+            tracks = [
+                {
+                    "min_dur": 180,
+                    "max_dur": 300,
+                    "fallback_max_dur": 360,
+                    "exclude_terms": ["birthday", "sinh nhật"],
+                }
+                for _ in range(2)
+            ]
+            with patch(
+                "services.music_library.get_audio_duration",
+                return_value=240,
+            ):
+                slots = map_session_files(folder, tracks)
+
+            self.assertIsNone(slots[0])
+            self.assertEqual(os.path.basename(slots[1]), "02_Award Fanfare.mp3")
+
+    def test_generic_local_audio_is_hidden_when_it_does_not_match_session(self):
+        tracks = SESSIONS["trao_thuong"]["tracks"][:2]
+        with tempfile.TemporaryDirectory() as folder:
+            for name in (
+                "01_Generic Royalty Free Background Music.mp3",
+                "02_Award Ceremony Orchestral Fanfare.mp3",
+            ):
+                open(os.path.join(folder, name), "wb").close()
+
+            with patch(
+                "services.music_library.get_audio_duration",
+                return_value=240,
+            ):
+                slots = map_session_files(folder, tracks)
+
+        self.assertIsNone(slots[0])
+        self.assertEqual(
+            os.path.basename(slots[1]),
+            "02_Award Ceremony Orchestral Fanfare.mp3",
+        )
+
+    def test_each_session_requires_matching_title_and_rejects_bad_styles(self):
+        examples = {
+            "khai_mac": (
+                "Elegant Corporate Opening Piano Instrumental",
+                "EDM Opening Party Track",
+            ),
+            "trao_thuong": (
+                "Award Ceremony Orchestral Fanfare",
+                "Techno Award Club Mix",
+            ),
+            "game1": (
+                "Energetic Quiz Show Challenge",
+                "Relaxing Piano Meditation",
+            ),
+            "game2": (
+                "Team Party Funk Groove",
+                "Romantic Wedding Love Song",
+            ),
+            "quay_thuong": (
+                "Lucky Draw Suspense Reveal",
+                "Funny Comedy Prize Prank",
+            ),
+            "khai_tiec": (
+                "YEP Celebration Dance Groove",
+                "Sad Meditation Sleep Music",
+            ),
+        }
+
+        for session_key, (relevant_title, excluded_title) in examples.items():
+            with self.subTest(session=session_key):
+                track = SESSIONS[session_key]["tracks"][0]
+                self.assertTrue(is_track_title_valid(relevant_title, track))
+                self.assertFalse(is_track_title_valid(excluded_title, track))
+
+    def test_existing_off_topic_examples_are_rejected_for_their_sessions(self):
+        examples = {
+            "khai_mac": "Crying Alone - Sad & Emotional Piano Song",
+            "trao_thuong": "KHÚC HÁT MỪNG SINH NHẬT",
+            "game1": "REED Background Music for Videos",
+            "game2": "Motivational Music to Raise Your Energy Levels",
+            "quay_thuong": "Bayern Munich vs Real Madrid Analysis",
+            "khai_tiec": "3 Minute Countdown Disco Timer",
+        }
+
+        for session_key, title in examples.items():
+            with self.subTest(session=session_key):
+                self.assertFalse(
+                    is_track_title_valid(
+                        title,
+                        SESSIONS[session_key]["tracks"][0],
+                    )
+                )
 
 
 class PlaybackEndDetectionTests(unittest.TestCase):

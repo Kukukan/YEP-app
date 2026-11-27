@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -10,13 +11,21 @@ from domain import (
     Session,
     Track,
     is_track_duration_valid,
+    is_track_title_valid,
     select_video_in_duration_range,
 )
+from services.music_library import is_manual_override_file
 
 try:
     import yt_dlp
 except Exception:
     yt_dlp = None
+
+
+_DURATION_HINT = re.compile(
+    r"\b\d+(?:\s*-\s*\d+)?\s*minutes?\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -107,6 +116,11 @@ class MusicDownloadService:
                 for path in existing
                 if self.track_validator.is_valid_track(path, track)
             ]
+            manual_existing = [
+                path for path in valid_existing if is_manual_override_file(path)
+            ]
+            if manual_existing:
+                valid_existing = manual_existing
             if valid_existing:
                 path = max(valid_existing, key=os.path.getmtime)
                 duration = self.track_validator.get_track_duration(path)
@@ -149,90 +163,147 @@ class MusicDownloadService:
                 base_max_duration = min(track["max_dur"], max_duration)
                 queries = (
                     track["query"],
-                    track["title"] + " 3-5 minutes no copyright",
+                    track["title"] + " instrumental no copyright",
                 )
-                attempts = [
-                    (query, base_max_duration, 5)
-                    for query in queries
-                ]
-                if max_duration > base_max_duration:
-                    if on_track_progress:
-                        on_track_progress(
-                            f"Không tìm thấy bài trong khoảng chuẩn; "
-                            f"mở rộng tới {max_duration // 60} phút: "
-                            f"{track['title']}"
-                        )
-                    longer_range = (
-                        f"{track['min_dur'] // 60}-"
-                        f"{max_duration // 60} minutes"
+                search_ranges = [(track["min_dur"], base_max_duration, 5)]
+                minimum_extension_duration = base_max_duration + 1
+                while minimum_extension_duration <= max_duration:
+                    extension_maximum = min(
+                        minimum_extension_duration + 29,
+                        max_duration,
                     )
-                    attempts.extend(
-                        (
-                            query + f" longer {longer_range}",
-                            max_duration,
-                            10,
-                        )
-                        for query in queries
+                    search_ranges.append(
+                        (minimum_extension_duration, extension_maximum, 10)
                     )
+                    minimum_extension_duration = extension_maximum + 1
 
-                for query, search_max_duration, search_count in attempts:
+                attempted_urls = set()
+                for range_index, (
+                    minimum_duration,
+                    search_max_duration,
+                    search_count,
+                ) in enumerate(search_ranges):
                     if success:
                         break
-                    video_url, track_error = self._search(
-                        query,
-                        track,
-                        search_max_duration,
-                        search_count,
-                        logger,
-                        errors,
-                    )
-                    if not video_url:
-                        continue
-
-                    try:
-                        downloaded = self._download(
-                            video_url,
-                            temp_folder,
-                            ffmpeg_path,
-                            logger,
-                        )
-                        valid_downloads = [
-                            path for path in downloaded
-                            if is_track_duration_valid(
-                                self.track_validator.get_track_duration(path),
-                                track,
-                                search_max_duration,
+                    if range_index:
+                        upper_limit = self._format_duration(search_max_duration)
+                        if range_index == 1:
+                            message = (
+                                "Không tìm thấy bài tải được trong khoảng chuẩn; "
+                                f"mở rộng tới {upper_limit}"
                             )
-                        ]
-                        if valid_downloads:
-                            duration = self.track_validator.get_track_duration(
-                                valid_downloads[0]
-                            )
-                            if duration is None:
-                                raise RuntimeError(
-                                    "Could not read duration of downloaded track"
-                                )
-                            target = os.path.join(
-                                output_folder,
-                                prefix + os.path.basename(valid_downloads[0]),
-                            )
-                            if os.path.exists(target):
-                                stem, extension = os.path.splitext(target)
-                                target = f"{stem} [updated-{time.time_ns()}]{extension}"
-                            shutil.move(valid_downloads[0], target)
-                            resolved_durations[index] = duration
-                            success = True
-                            successful_tracks += 1
                         else:
-                            track_error = (
-                                "Tệp tải về nằm ngoài khoảng "
-                                f"{track['min_dur'] // 60}-"
-                                f"{search_max_duration // 60} phút"
+                            previous_limit = self._format_duration(
+                                minimum_duration - 1
                             )
-                    except Exception as error:
-                        track_error = str(error)[:400]
-                        errors.append(track_error)
-                        time.sleep(1)
+                            message = (
+                                f"Chưa tìm được bài tải được tới {previous_limit}; "
+                                f"tiếp tục mở rộng tới {upper_limit}"
+                            )
+                        if on_track_progress:
+                            on_track_progress(f"{message}: {track['title']}")
+
+                    for query in queries:
+                        if success:
+                            break
+                        lower_limit = (
+                            minimum_duration
+                            if range_index == 0
+                            else minimum_duration - 1
+                        )
+                        lower_minutes = self._format_minutes(lower_limit)
+                        upper_minutes = self._format_minutes(search_max_duration)
+                        search_query = _DURATION_HINT.sub("", query).strip()
+                        search_query += f" {lower_minutes}-{upper_minutes} minutes"
+
+                        video_urls, search_error = self._search(
+                            search_query,
+                            track,
+                            search_max_duration,
+                            search_count,
+                            logger,
+                            errors,
+                            minimum_duration=minimum_duration,
+                        )
+                        if not video_urls:
+                            if not track_error:
+                                track_error = search_error
+                            continue
+
+                        for video_url in video_urls:
+                            if video_url in attempted_urls:
+                                continue
+                            attempted_urls.add(video_url)
+                            try:
+                                downloaded = self._download(
+                                    video_url,
+                                    temp_folder,
+                                    ffmpeg_path,
+                                    logger,
+                                )
+                                title_valid_downloads = [
+                                    path for path in downloaded
+                                    if is_track_title_valid(
+                                        os.path.basename(path),
+                                        track,
+                                    )
+                                ]
+                                measured_downloads = [
+                                    (
+                                        path,
+                                        self.track_validator.get_track_duration(path),
+                                    )
+                                    for path in title_valid_downloads
+                                ]
+                                valid_downloads = [
+                                    (path, duration)
+                                    for path, duration in measured_downloads
+                                    if duration is not None
+                                    and duration >= minimum_duration
+                                    and is_track_duration_valid(
+                                        duration,
+                                        track,
+                                        search_max_duration,
+                                    )
+                                ]
+                                if valid_downloads:
+                                    downloaded_path, duration = valid_downloads[0]
+                                    target = os.path.join(
+                                        output_folder,
+                                        prefix + os.path.basename(downloaded_path),
+                                    )
+                                    if os.path.exists(target):
+                                        stem, extension = os.path.splitext(target)
+                                        target = (
+                                            f"{stem} [updated-{time.time_ns()}]"
+                                            f"{extension}"
+                                        )
+                                    shutil.move(downloaded_path, target)
+                                    resolved_durations[index] = duration
+                                    success = True
+                                    successful_tracks += 1
+                                elif not downloaded:
+                                    track_error = (
+                                        "Tệp âm thanh không được tạo sau khi tải."
+                                    )
+                                elif not title_valid_downloads:
+                                    track_error = (
+                                        "Tiêu đề bài tải về không liên quan session "
+                                        "hoặc thuộc thể loại bị loại."
+                                    )
+                                else:
+                                    track_error = (
+                                        "Tệp tải về nằm ngoài khoảng "
+                                        f"{self._format_duration(minimum_duration)}-"
+                                        f"{self._format_duration(search_max_duration)}"
+                                    )
+                            except Exception as error:
+                                track_error = str(error)[:400]
+                                errors.append(track_error)
+                                time.sleep(1)
+
+                            if success:
+                                break
             finally:
                 shutil.rmtree(temp_folder)
 
@@ -279,7 +350,8 @@ class MusicDownloadService:
         search_count: int,
         logger: _CaptureLogger,
         errors: List[str],
-    ) -> Tuple[Optional[str], str]:
+        minimum_duration: Optional[int] = None,
+    ) -> Tuple[List[str], str]:
         try:
             options = {
                 "quiet": True,
@@ -304,21 +376,44 @@ class MusicDownloadService:
                     entries = list(info["entries"])
                 elif "id" in info:
                     entries = [info]
-            video_url = select_video_in_duration_range(
-                entries,
-                track["min_dur"],
-                max_duration,
-            )
-            if video_url:
-                return video_url, ""
-            return None, (
+            video_urls = []
+            seen_urls = set()
+            for entry in entries:
+                video_url = select_video_in_duration_range(
+                    [entry],
+                    (
+                        track["min_dur"]
+                        if minimum_duration is None
+                        else minimum_duration
+                    ),
+                    max_duration,
+                    track.get("exclude_terms", []),
+                    track.get("relevance_terms", []),
+                )
+                if video_url and video_url not in seen_urls:
+                    seen_urls.add(video_url)
+                    video_urls.append(video_url)
+            if video_urls:
+                return video_urls, ""
+            return [], (
                 f"Không tìm thấy bài dài {track['min_dur'] // 60}-"
                 f"{max_duration // 60} phút cho query này"
             )
         except Exception as error:
             last_error = str(error)[:300]
             errors.append(last_error)
-            return None, last_error
+            return [], last_error
+
+    @staticmethod
+    def _format_duration(seconds: int) -> str:
+        minutes, remaining_seconds = divmod(seconds, 60)
+        if remaining_seconds:
+            return f"{minutes} phút {remaining_seconds:02d} giây"
+        return f"{minutes} phút"
+
+    @staticmethod
+    def _format_minutes(seconds: int) -> str:
+        return f"{seconds / 60:.1f}".rstrip("0").rstrip(".")
 
     @staticmethod
     def _download(video_url, temp_folder, ffmpeg_path, logger):
