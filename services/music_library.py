@@ -9,6 +9,7 @@ from domain import (
     Session,
     Track,
     is_track_duration_valid,
+    is_track_title_excluded,
     is_track_title_valid,
 )
 
@@ -46,8 +47,13 @@ def get_audio_duration(path: str) -> Optional[float]:
 
 def is_suitable_track_file(path: str, track: Track) -> bool:
     title = os.path.splitext(os.path.basename(path))[0]
-    manual_override = is_manual_override_file(path)
-    return (manual_override or is_track_title_valid(title, track)) and is_track_duration_valid(
+    if is_manual_override_file(path):
+        title_valid = True
+    elif is_relaxed_search_file(path):
+        title_valid = not is_track_title_excluded(title, track)
+    else:
+        title_valid = is_track_title_valid(title, track)
+    return title_valid and is_track_duration_valid(
         get_audio_duration(path),
         track,
         track.get("fallback_max_dur", track["max_dur"]),
@@ -60,6 +66,15 @@ def is_manual_override_file(path: str) -> bool:
         separator
         and prefix.isdigit()
         and remainder.casefold().startswith("manual_")
+    )
+
+
+def is_relaxed_search_file(path: str) -> bool:
+    prefix, separator, remainder = os.path.basename(path).partition("_")
+    return bool(
+        separator
+        and prefix.isdigit()
+        and remainder.casefold().startswith("relaxed_")
     )
 
 
@@ -97,7 +112,12 @@ def map_session_files(folder: str, tracks: List[Track]) -> List[Optional[str]]:
                 if is_suitable_track_file(path, tracks[index])
             ]
             if valid:
-                slots[index] = max(valid, key=os.path.getmtime)
+                manual = [path for path in valid if is_manual_override_file(path)]
+                strict = [
+                    path for path in valid if not is_relaxed_search_file(path)
+                ]
+                preferred = manual or strict or valid
+                slots[index] = max(preferred, key=os.path.getmtime)
 
     for path in unnumbered:
         for index, track in enumerate(tracks):

@@ -83,9 +83,16 @@ class MusicDownloadServiceTests(unittest.TestCase):
             logger,
             errors,
             minimum_duration=None,
+            require_relevance=True,
         ):
             search_calls.append(
-                (minimum_duration, max_duration, search_count, query)
+                (
+                    minimum_duration,
+                    max_duration,
+                    search_count,
+                    require_relevance,
+                    query,
+                )
             )
             events.append(("search", minimum_duration, max_duration))
             if max_duration <= 330:
@@ -122,11 +129,39 @@ class MusicDownloadServiceTests(unittest.TestCase):
         self.assertEqual(
             search_calls,
             [
-                (180, 300, 5, "track query 3-5 minutes"),
-                (180, 300, 5, "Longer track instrumental no copyright 3-5 minutes"),
-                (301, 330, 10, "track query 5-5.5 minutes"),
-                (301, 330, 10, "Longer track instrumental no copyright 5-5.5 minutes"),
-                (331, 360, 10, "track query 5.5-6 minutes"),
+                (180, 300, 5, True, "track query 3-5 minutes"),
+                (
+                    180,
+                    300,
+                    5,
+                    True,
+                    "Longer track instrumental no copyright 3-5 minutes",
+                ),
+                (180, 300, 10, False, "track query 3-5 minutes"),
+                (
+                    180,
+                    300,
+                    10,
+                    False,
+                    "Longer track instrumental no copyright 3-5 minutes",
+                ),
+                (301, 330, 10, True, "track query 5-5.5 minutes"),
+                (
+                    301,
+                    330,
+                    10,
+                    True,
+                    "Longer track instrumental no copyright 5-5.5 minutes",
+                ),
+                (301, 330, 15, False, "track query 5-5.5 minutes"),
+                (
+                    301,
+                    330,
+                    15,
+                    False,
+                    "Longer track instrumental no copyright 5-5.5 minutes",
+                ),
+                (331, 360, 10, True, "track query 5.5-6 minutes"),
             ],
         )
         expansion_events = [
@@ -139,11 +174,11 @@ class MusicDownloadServiceTests(unittest.TestCase):
         second_expansion_index, second_expansion_message = expansion_events[1]
         self.assertEqual(
             sum(event[0] == "search" for event in events[:first_expansion_index]),
-            2,
+            4,
         )
         self.assertEqual(
             sum(event[0] == "search" for event in events[:second_expansion_index]),
-            4,
+            8,
         )
         self.assertIn("5 phút 30 giây", first_expansion_message)
         self.assertIn("6 phút", second_expansion_message)
@@ -295,7 +330,7 @@ class MusicDownloadServiceTests(unittest.TestCase):
             ), patch("services.music_download_service.time.sleep"):
                 result = service.download_session({"tracks": tracks}, folder, "ffmpeg")
 
-        self.assertEqual(search_durations, [270, 270])
+        self.assertEqual(search_durations, [270, 270, 270, 270])
         self.assertEqual(result.successful_tracks, 5)
         self.assertEqual(result.failed_tracks, [tracks[5]["title"]])
 
@@ -354,11 +389,87 @@ class MusicDownloadServiceTests(unittest.TestCase):
             "01_Award Fanfare.mp3",
         )
 
-    def test_discards_download_when_title_is_not_relevant_to_session(self):
+    def test_relaxed_search_accepts_nonexcluded_generic_title(self):
+        track = SESSIONS["game1"]["tracks"][0]
+        entries = [
+            {
+                "title": "Happy Birthday Quiz Show Challenge",
+                "duration": 240,
+                "webpage_url": "https://example.com/birthday",
+            },
+            {
+                "title": "Generic Background Music Instrumental",
+                "duration": 240,
+                "webpage_url": "https://example.com/generic",
+            },
+        ]
+        searches = []
+
+        class FakeSearchClient:
+            def __init__(self, options):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def extract_info(self, query, download=False):
+                searches.append(query)
+                return {"entries": entries}
+
+        def download(video_url, temp_folder, ffmpeg_path, logger):
+            path = os.path.join(temp_folder, "Generic Background Music Instrumental.mp3")
+            with open(path, "wb") as downloaded:
+                downloaded.write(b"audio")
+            return [path]
+
+        with tempfile.TemporaryDirectory() as folder:
+            service = MusicDownloadService(MusicLibrary(folder))
+            with patch(
+                "services.music_download_service.yt_dlp",
+                SimpleNamespace(YoutubeDL=FakeSearchClient),
+            ), patch.object(
+                service,
+                "_download",
+                side_effect=download,
+            ), patch(
+                "services.music_library.get_audio_duration",
+                return_value=240,
+            ):
+                result = service.download_session(
+                    {"tracks": [track]},
+                    folder,
+                    "ffmpeg",
+                )
+                mapped = map_session_files(folder, [track])
+
+            self.assertTrue(
+                os.path.isfile(
+                    os.path.join(
+                        folder,
+                        "01_relaxed_Generic Background Music Instrumental.mp3",
+                    )
+                )
+            )
+
+        self.assertEqual(result.successful_tracks, 1)
+        self.assertEqual(result.failed_tracks, [])
+        self.assertEqual(len(searches), 3)
+        self.assertTrue(searches[0].startswith("ytsearch5:"))
+        self.assertTrue(searches[1].startswith("ytsearch5:"))
+        self.assertTrue(searches[2].startswith("ytsearch10:"))
+        self.assertEqual(
+            os.path.basename(mapped[0]),
+            "01_relaxed_Generic Background Music Instrumental.mp3",
+        )
+
+    def test_relaxed_search_still_rejects_excluded_genres(self):
         track = SESSIONS["game1"]["tracks"][0]
 
         def download(video_url, temp_folder, ffmpeg_path, logger):
-            path = os.path.join(temp_folder, "Generic Background Music.mp3")
+            path = os.path.join(temp_folder, "Happy Birthday Quiz Show Challenge.mp3")
             with open(path, "wb") as downloaded:
                 downloaded.write(b"audio")
             return [path]
@@ -371,14 +482,12 @@ class MusicDownloadServiceTests(unittest.TestCase):
             ), patch.object(
                 service,
                 "_search",
-                return_value=(["https://example.com/audio"], ""),
+                return_value=(["https://example.com/birthday"], ""),
             ), patch.object(
                 service,
                 "_download",
                 side_effect=download,
-            ), patch(
-                "services.music_download_service.time.sleep",
-            ):
+            ), patch("services.music_download_service.time.sleep"):
                 result = service.download_session(
                     {"tracks": [track]},
                     folder,
@@ -389,4 +498,4 @@ class MusicDownloadServiceTests(unittest.TestCase):
 
         self.assertEqual(result.successful_tracks, 0)
         self.assertEqual(result.failed_tracks, [track["title"]])
-        self.assertIn("không liên quan session", result.last_error)
+        self.assertIn("thuộc thể loại bị loại", result.last_error)

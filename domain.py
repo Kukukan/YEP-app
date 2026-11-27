@@ -40,44 +40,15 @@ COMMON_EXCLUDED_TRACK_TERMS = [
     "lullaby",
     "karaoke",
     "lyrics",
-    "official video",
-    "official music video",
-    "countdown",
+    "meditation",
+    "sleep",
     "sad",
     "crying",
-    "cute",
-    "vlog",
-    "meditation",
-    "coffee time",
-    "sleep",
-    "squid game",
-    "jump rope",
-    "freeze dance",
-    "timer",
-    "steps",
-    "trọng hiếu",
-    "family song",
-    "madonna",
-    "tabata",
-    "football",
-    "soccer",
-    "bayern",
-    "real madrid",
-    "analysis",
-    "secret agent",
-    "movie soundtrack",
     "sound effect",
-    "motivational video",
-    "life changing",
-    "workout",
-    "beach",
-    "relaxing music",
-    "wedding",
-    "party game",
+    "timer",
     "parody",
     "meme",
     "prank",
-    "comedy music",
     "explicit",
     "uncensored",
 ]
@@ -230,9 +201,21 @@ def _normalize_track_text(value: str) -> str:
 
 
 def _contains_any_term(title: str, terms: List[str]) -> bool:
-    normalized_title = _normalize_track_text(title)
+    normalized_title = f" {_normalize_track_text(title)} "
     normalized_terms = [_normalize_track_text(term) for term in terms]
-    return any(term and term in normalized_title for term in normalized_terms)
+    return any(
+        term and f" {term} " in normalized_title
+        for term in normalized_terms
+    )
+
+
+def is_track_title_excluded(title: str, track: Track) -> bool:
+    return _contains_any_term(title, track.get("exclude_terms", []))
+
+
+def is_track_title_relevant(title: str, track: Track) -> bool:
+    relevance_terms = track.get("relevance_terms", [])
+    return not relevance_terms or _contains_any_term(title, relevance_terms)
 
 
 def select_video_in_duration_range(
@@ -241,6 +224,7 @@ def select_video_in_duration_range(
     max_duration,
     excluded_terms=None,
     relevance_terms=None,
+    require_relevance=True,
 ):
     excluded_terms = excluded_terms or []
     relevance_terms = relevance_terms or []
@@ -252,7 +236,11 @@ def select_video_in_duration_range(
             continue
         if _contains_any_term(title, excluded_terms):
             continue
-        if relevance_terms and not _contains_any_term(title, relevance_terms):
+        if (
+            require_relevance
+            and relevance_terms
+            and not _contains_any_term(title, relevance_terms)
+        ):
             continue
         duration = entry.get("duration")
         if duration is None:
@@ -284,10 +272,10 @@ def is_track_duration_valid(duration, track: Track, max_duration=None) -> bool:
 
 
 def is_track_title_valid(title: str, track: Track) -> bool:
-    if _contains_any_term(title, track.get("exclude_terms", [])):
-        return False
-    relevance_terms = track.get("relevance_terms", [])
-    return not relevance_terms or _contains_any_term(title, relevance_terms)
+    return not is_track_title_excluded(title, track) and is_track_title_relevant(
+        title,
+        track,
+    )
 
 
 def session_duration_seconds(durations) -> float:

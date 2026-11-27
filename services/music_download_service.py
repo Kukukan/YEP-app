@@ -11,10 +11,14 @@ from domain import (
     Session,
     Track,
     is_track_duration_valid,
-    is_track_title_valid,
+    is_track_title_excluded,
+    is_track_title_relevant,
     select_video_in_duration_range,
 )
-from services.music_library import is_manual_override_file
+from services.music_library import (
+    is_manual_override_file,
+    is_relaxed_search_file,
+)
 
 try:
     import yt_dlp
@@ -121,6 +125,14 @@ class MusicDownloadService:
             ]
             if manual_existing:
                 valid_existing = manual_existing
+            else:
+                strict_existing = [
+                    path
+                    for path in valid_existing
+                    if not is_relaxed_search_file(path)
+                ]
+                if strict_existing:
+                    valid_existing = strict_existing
             if valid_existing:
                 path = max(valid_existing, key=os.path.getmtime)
                 duration = self.track_validator.get_track_duration(path)
@@ -203,107 +215,132 @@ class MusicDownloadService:
                         if on_track_progress:
                             on_track_progress(f"{message}: {track['title']}")
 
-                    for query in queries:
+                    for require_relevance in (True, False):
                         if success:
                             break
-                        lower_limit = (
-                            minimum_duration
-                            if range_index == 0
-                            else minimum_duration - 1
-                        )
-                        lower_minutes = self._format_minutes(lower_limit)
-                        upper_minutes = self._format_minutes(search_max_duration)
-                        search_query = _DURATION_HINT.sub("", query).strip()
-                        search_query += f" {lower_minutes}-{upper_minutes} minutes"
+                        if not require_relevance and on_track_progress:
+                            on_track_progress(
+                                "Chưa tải được bài khớp tiêu đề session; "
+                                "thử thêm kết quả không thuộc thể loại bị loại: "
+                                f"{track['title']}"
+                            )
 
-                        video_urls, search_error = self._search(
-                            search_query,
-                            track,
-                            search_max_duration,
-                            search_count,
-                            logger,
-                            errors,
-                            minimum_duration=minimum_duration,
-                        )
-                        if not video_urls:
-                            if not track_error:
-                                track_error = search_error
-                            continue
-
-                        for video_url in video_urls:
-                            if video_url in attempted_urls:
-                                continue
-                            attempted_urls.add(video_url)
-                            try:
-                                downloaded = self._download(
-                                    video_url,
-                                    temp_folder,
-                                    ffmpeg_path,
-                                    logger,
-                                )
-                                title_valid_downloads = [
-                                    path for path in downloaded
-                                    if is_track_title_valid(
-                                        os.path.basename(path),
-                                        track,
-                                    )
-                                ]
-                                measured_downloads = [
-                                    (
-                                        path,
-                                        self.track_validator.get_track_duration(path),
-                                    )
-                                    for path in title_valid_downloads
-                                ]
-                                valid_downloads = [
-                                    (path, duration)
-                                    for path, duration in measured_downloads
-                                    if duration is not None
-                                    and duration >= minimum_duration
-                                    and is_track_duration_valid(
-                                        duration,
-                                        track,
-                                        search_max_duration,
-                                    )
-                                ]
-                                if valid_downloads:
-                                    downloaded_path, duration = valid_downloads[0]
-                                    target = os.path.join(
-                                        output_folder,
-                                        prefix + os.path.basename(downloaded_path),
-                                    )
-                                    if os.path.exists(target):
-                                        stem, extension = os.path.splitext(target)
-                                        target = (
-                                            f"{stem} [updated-{time.time_ns()}]"
-                                            f"{extension}"
-                                        )
-                                    shutil.move(downloaded_path, target)
-                                    resolved_durations[index] = duration
-                                    success = True
-                                    successful_tracks += 1
-                                elif not downloaded:
-                                    track_error = (
-                                        "Tệp âm thanh không được tạo sau khi tải."
-                                    )
-                                elif not title_valid_downloads:
-                                    track_error = (
-                                        "Tiêu đề bài tải về không liên quan session "
-                                        "hoặc thuộc thể loại bị loại."
-                                    )
-                                else:
-                                    track_error = (
-                                        "Tệp tải về nằm ngoài khoảng "
-                                        f"{self._format_duration(minimum_duration)}-"
-                                        f"{self._format_duration(search_max_duration)}"
-                                    )
-                            except Exception as error:
-                                track_error = str(error)[:400]
-                                errors.append(track_error)
-                                time.sleep(1)
-
+                        for query in queries:
                             if success:
                                 break
+                            lower_limit = (
+                                minimum_duration
+                                if range_index == 0
+                                else minimum_duration - 1
+                            )
+                            lower_minutes = self._format_minutes(lower_limit)
+                            upper_minutes = self._format_minutes(search_max_duration)
+                            search_query = _DURATION_HINT.sub("", query).strip()
+                            search_query += (
+                                f" {lower_minutes}-{upper_minutes} minutes"
+                            )
+                            effective_search_count = (
+                                search_count
+                                if require_relevance
+                                else search_count + 5
+                            )
+
+                            video_urls, search_error = self._search(
+                                search_query,
+                                track,
+                                search_max_duration,
+                                effective_search_count,
+                                logger,
+                                errors,
+                                minimum_duration=minimum_duration,
+                                require_relevance=require_relevance,
+                            )
+                            if not video_urls:
+                                if not track_error:
+                                    track_error = search_error
+                                continue
+
+                            for video_url in video_urls:
+                                if video_url in attempted_urls:
+                                    continue
+                                attempted_urls.add(video_url)
+                                try:
+                                    downloaded = self._download(
+                                        video_url,
+                                        temp_folder,
+                                        ffmpeg_path,
+                                        logger,
+                                    )
+                                    title_valid_downloads = [
+                                        path
+                                        for path in downloaded
+                                        if not is_track_title_excluded(
+                                            os.path.basename(path),
+                                            track,
+                                        )
+                                    ]
+                                    measured_downloads = [
+                                        (
+                                            path,
+                                            self.track_validator.get_track_duration(
+                                                path
+                                            ),
+                                        )
+                                        for path in title_valid_downloads
+                                    ]
+                                    valid_downloads = [
+                                        (path, duration)
+                                        for path, duration in measured_downloads
+                                        if duration is not None
+                                        and duration >= minimum_duration
+                                        and is_track_duration_valid(
+                                            duration,
+                                            track,
+                                            search_max_duration,
+                                        )
+                                    ]
+                                    if valid_downloads:
+                                        downloaded_path, duration = valid_downloads[0]
+                                        filename = os.path.basename(downloaded_path)
+                                        if not is_track_title_relevant(filename, track):
+                                            prefix_to_use = prefix + "relaxed_"
+                                        else:
+                                            prefix_to_use = prefix
+                                        target = os.path.join(
+                                            output_folder,
+                                            prefix_to_use + filename,
+                                        )
+                                        if os.path.exists(target):
+                                            stem, extension = os.path.splitext(target)
+                                            target = (
+                                                f"{stem} [updated-{time.time_ns()}]"
+                                                f"{extension}"
+                                            )
+                                        shutil.move(downloaded_path, target)
+                                        resolved_durations[index] = duration
+                                        success = True
+                                        successful_tracks += 1
+                                    elif not downloaded:
+                                        track_error = (
+                                            "Tệp âm thanh không được tạo sau khi tải."
+                                        )
+                                    elif not title_valid_downloads:
+                                        track_error = (
+                                            "Tiêu đề bài tải về thuộc thể loại bị loại."
+                                        )
+                                    else:
+                                        track_error = (
+                                            "Tệp tải về nằm ngoài khoảng "
+                                            f"{self._format_duration(minimum_duration)}-"
+                                            f"{self._format_duration(search_max_duration)}"
+                                        )
+                                except Exception as error:
+                                    track_error = str(error)[:400]
+                                    errors.append(track_error)
+                                    time.sleep(1)
+
+                                if success:
+                                    break
             finally:
                 shutil.rmtree(temp_folder)
 
@@ -351,6 +388,7 @@ class MusicDownloadService:
         logger: _CaptureLogger,
         errors: List[str],
         minimum_duration: Optional[int] = None,
+        require_relevance: bool = True,
     ) -> Tuple[List[str], str]:
         try:
             options = {
@@ -388,7 +426,11 @@ class MusicDownloadService:
                     ),
                     max_duration,
                     track.get("exclude_terms", []),
-                    track.get("relevance_terms", []),
+                    (
+                        track.get("relevance_terms", [])
+                        if require_relevance
+                        else []
+                    ),
                 )
                 if video_url and video_url not in seen_urls:
                     seen_urls.add(video_url)
