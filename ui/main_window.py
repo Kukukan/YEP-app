@@ -293,7 +293,10 @@ class MainWindow:
         filename = os.path.splitext(os.path.basename(path))[0]
         prefix, separator, title = filename.partition("_")
         if separator and prefix.isdigit():
-            return title[len("manual_"):] if title.startswith("manual_") else title
+            for marker in ("manual_", "relaxed_"):
+                if title.startswith(marker):
+                    return title[len(marker):]
+            return title
         return filename
 
     def _select_track_in_listbox(self, track_index):

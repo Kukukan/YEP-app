@@ -85,10 +85,12 @@ Trong app này chỉ cần:
   không có kết quả nào tải được, app mới mở rộng từng bước 30 giây (5:01-5:30,
   rồi 5:31-6:00), tối đa 6 phút và vẫn giữ tổng playlist trong giới hạn 30 phút.
 - Truy vấn được tinh chỉnh theo từng session (chào mừng, vinh danh, trò chơi,
-  quay thưởng, khai tiệc). Mỗi session có từ khóa liên quan bắt buộc và danh
-  sách thể loại cần loại riêng; tiêu đề chung chung không thể hiện sự liên quan
-  cũng bị ẩn. App lọc thêm các nội dung như sinh nhật, thiếu nhi, karaoke/lời
-  bài hát, nhạc phim, thể thao, EDM/rap lệch session hoặc nhạc ngủ/thiền.
+  quay thưởng, khai tiệc). App ưu tiên kết quả có tiêu đề liên quan; nếu chưa
+  tải được, sẽ thử thêm kết quả có tiêu đề chung chung. Các từ khóa thể loại
+  thực sự không phù hợp vẫn luôn bị loại ở cả hai lượt, như sinh nhật, nội dung
+  thiếu nhi, karaoke/lời bài hát, âm thanh hiệu ứng, nhạc ngủ/thiền hoặc nội
+  dung phản cảm. Những từ mô tả metadata như “official video” và chủ đề có thể
+  dùng được trong sự kiện như countdown không còn tự động loại kết quả.
 - Bộ lọc tải tự động dựa trên tiêu đề file/kết quả tìm kiếm; app không phân tích
   âm thanh bằng mô hình nhận diện thể loại. Hãy kiểm tra bài nghe thử trước khi
   sử dụng sự kiện; có thể chọn file riêng cho từng bài bằng nút thay file.

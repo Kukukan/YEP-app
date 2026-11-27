@@ -121,6 +121,73 @@ class SelectVideoDurationTests(unittest.TestCase):
             "https://www.youtube.com/watch?v=quizmusic01",
         )
 
+    def test_relaxed_relevance_still_rejects_excluded_titles(self):
+        track = SESSIONS["game1"]["tracks"][0]
+        entries = [
+            {
+                "id": "birthdayquiz01",
+                "title": "Happy Birthday Quiz Show Challenge",
+                "duration": 240,
+            },
+            {
+                "id": "generic0001",
+                "title": "Generic Background Music Instrumental",
+                "duration": 240,
+            },
+        ]
+
+        self.assertEqual(
+            select_video_in_duration_range(
+                entries,
+                track["min_dur"],
+                track["max_dur"],
+                track["exclude_terms"],
+                track["relevance_terms"],
+                require_relevance=False,
+            ),
+            "https://www.youtube.com/watch?v=generic0001",
+        )
+
+    def test_permissive_exclusions_allow_relevant_metadata_terms(self):
+        track = SESSIONS["khai_mac"]["tracks"][0]
+        entries = [
+            {
+                "id": "welcome0012",
+                "title": "Official Music Video - Elegant Welcome Piano Instrumental",
+                "duration": 240,
+            },
+        ]
+
+        self.assertEqual(
+            select_video_in_duration_range(
+                entries,
+                track["min_dur"],
+                track["max_dur"],
+                track["exclude_terms"],
+                track["relevance_terms"],
+            ),
+            "https://www.youtube.com/watch?v=welcome0012",
+        )
+
+    def test_countdown_music_is_not_globally_excluded(self):
+        track = SESSIONS["khai_tiec"]["tracks"][0]
+        entry = {
+            "id": "party012345",
+            "title": "YEP Party Countdown Celebration Dance Instrumental",
+            "duration": 240,
+        }
+
+        self.assertEqual(
+            select_video_in_duration_range(
+                [entry],
+                track["min_dur"],
+                track["max_dur"],
+                track["exclude_terms"],
+                track["relevance_terms"],
+            ),
+            "https://www.youtube.com/watch?v=party012345",
+        )
+
 
 class ReadVideoFrameTests(unittest.TestCase):
     def test_reads_rgb_frame_and_builds_tk_ppm_data(self):
@@ -254,6 +321,29 @@ class SessionPlaylistTests(unittest.TestCase):
         self.assertEqual(
             os.path.basename(slots[1]),
             "02_Award Ceremony Orchestral Fanfare.mp3",
+        )
+
+    def test_strict_download_is_preferred_over_relaxed_download(self):
+        track = SESSIONS["trao_thuong"]["tracks"][0]
+        with tempfile.TemporaryDirectory() as folder:
+            for name in (
+                "01_Award Ceremony Fanfare.mp3",
+                "01_relaxed_Generic Instrumental.mp3",
+            ):
+                open(os.path.join(folder, name), "wb").close()
+
+            future = os.path.join(folder, "01_relaxed_Generic Instrumental.mp3")
+            later = os.path.getmtime(future) + 3600
+            os.utime(future, (later, later))
+            with patch(
+                "services.music_library.get_audio_duration",
+                return_value=240,
+            ):
+                slots = map_session_files(folder, [track])
+
+        self.assertEqual(
+            os.path.basename(slots[0]),
+            "01_Award Ceremony Fanfare.mp3",
         )
 
     def test_each_session_requires_matching_title_and_rejects_bad_styles(self):
