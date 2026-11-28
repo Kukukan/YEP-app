@@ -28,102 +28,61 @@ MAX_SESSION_DURATION_SECONDS = 30 * 60
 
 
 COMMON_EXCLUDED_TRACK_TERMS = [
-    "birthday",
-    "sinh nhật",
-    "kids",
-    "children",
-    "thiếu nhi",
-    "hoạt hình",
-    "cartoon",
-    "toddler",
-    "nursery",
-    "lullaby",
-    "karaoke",
-    "meditation",
-    "sleep",
-    "sad",
-    "crying",
-    "sound effect",
-    "timer",
-    "parody",
-    "meme",
-    "prank",
-    "explicit",
-    "uncensored",
-    "podcast",
-    "podcasts",
-    "talk show",
-    "talk shows",
-    "talkshow",
-    "talkshows",
-    "interview",
-    "interviews",
-    "spoken word",
-    "audiobook",
-    "audiobooks",
-    "audio book",
-    "audio books",
-    "lecture",
-    "lectures",
-    "discussion",
-    "discussions",
-    "conversation",
-    "conversations",
+    # Nội dung phản cảm
+    "explicit", "uncensored", "porn", "xxx", "nsfw",
+    "horror", "gore",
+    # Không phải nhạc (spoken content)
+    "podcast", "talk show", "interview",
+    "audiobook", "spoken word",
+    "speech", "lecture", "sermon", "sermons",
+    # Tutorial / giáo dục — không phải nhạc nền biểu diễn
+    "tutorial", "tutorials",
+    "lesson", "lessons",
+    "how to",
+    "learn", "learning",
+    "course", "courses",
+    "masterclass",
+    "beginner",
+    "explained",
+    "walkthrough",
+    # Trailer / teaser phim — không phải nhạc nền độc lập
+    "trailer", "trailers",
+    "teaser", "teasers",
+    "sneak peek",
+    # Thiếu nhi
+    "kids", "children", "thiếu nhi", "cartoon",
+    # Hiệu ứng âm thanh
+    "sound effect", "timer",
 ]
+
 
 SESSION_RELEVANCE_TERMS = {
     "khai_mac": [
-        "welcome", "opening", "ceremony", "corporate event", "entrance",
+        "piano", "orchestral", "strings", "ambient", "classical",
+        "cinematic", "elegant", "warm", "uplifting", "soft",
+        "welcome", "inspirational", "gentle",
     ],
     "trao_thuong": [
-        "award", "awards", "award ceremony", "awards ceremony",
-        "recognition", "achievement", "award winner", "winner reveal",
-        "triumph",
+        "fanfare", "triumphant", "victory", "heroic", "award",
+        "ceremony", "epic", "glory", "grand", "majestic",
+        "cinematic", "brass", "symphony", "orchestral",
     ],
     "game1": [
-        "quiz", "trivia", "game show", "team challenge", "competition",
-        "contest", "showdown",
+        "quiz", "trivia", "game show", "upbeat", "energetic",
+        "competition", "electronic", "synth", "drum", "percussion",
+        "exciting", "playful",
     ],
     "game2": [
-        "team party", "team challenge", "party game", "game", "bingo",
-        "guess the song", "quiz", "trivia", "competition",
+        "funk", "groove", "dance", "party", "disco", "pop",
+        "cheerful", "celebration", "upbeat", "energetic",
     ],
     "quay_thuong": [
-        "lucky draw", "prize", "wheel", "winner reveal", "drumroll",
-        "prize draw", "grand prize", "lucky wheel",
+        "suspense", "tension", "dramatic", "mystery", "cinematic",
+        "drumroll", "orchestral", "strings", "anticipation", "build",
     ],
     "khai_tiec": [
-        "party", "celebration", "toast", "cheers", "dance floor", "disco",
-        "festive", "year end", "yep",
-    ],
-}
-
-SESSION_EXCLUDED_TRACK_TERMS = {
-    "khai_mac": [
-        "edm", "electronic dance", "techno", "trance", "dubstep", "trap",
-        "hip hop", "hip-hop", "rap", "hard rock", "heavy metal", "club mix",
-        "game show", "horror",
-    ],
-    "trao_thuong": [
-        "edm", "electronic dance", "techno", "dubstep", "trap", "hip hop",
-        "hip-hop", "rap", "hard rock", "heavy metal", "club mix", "disco",
-    ],
-    "game1": [
-        "lullaby", "romantic", "love song", "meditation", "sleep music",
-        "relaxing piano", "wedding",
-    ],
-    "game2": [
-        "lullaby", "romantic", "love song", "meditation", "sleep music",
-        "wedding", "hard rock", "heavy metal", "trap", "hip hop", "hip-hop",
-        "rap",
-    ],
-    "quay_thuong": [
-        "romantic", "love song", "meditation", "sleep music", "wedding",
-        "comedy", "prank", "disco", "dance pop",
-    ],
-    "khai_tiec": [
-        "lullaby", "meditation", "sleep music", "sad", "wedding",
-        "hard rock", "heavy metal", "trap", "hip hop", "hip-hop", "rap",
+        "edm", "dance", "house", "disco", "party", "funk",
+        "groove", "electronic", "celebration", "upbeat", "energetic",
     ],
 }
 
@@ -137,14 +96,11 @@ def create_session_tracks(
     return [
         {
             "title": title,
-            "dur": "3-5 phút",
-            "min_dur": 180,
-            "max_dur": 300,
-            "fallback_max_dur": 360,
-            "exclude_terms": (
-                list(COMMON_EXCLUDED_TRACK_TERMS)
-                + list(SESSION_EXCLUDED_TRACK_TERMS[session_key])
-            ),
+            "dur": "2-8 phút",
+            "min_dur": 120,
+            "max_dur": 480,
+            "fallback_max_dur": 600,
+            "exclude_terms": list(COMMON_EXCLUDED_TRACK_TERMS),
             "relevance_terms": list(SESSION_RELEVANCE_TERMS[session_key]),
             "query": query,
         }
@@ -154,52 +110,57 @@ def create_session_tracks(
 
 SESSIONS: Dict[str, Session] = {
     "khai_mac": {"name": "1. KHAI MẠC", "short": "KHAI MẠC", "color": "#1A5276", "default_volume": 30, "tracks": create_session_tracks([
-        ("Welcome Piano - Chào Mừng", "elegant warm welcome corporate event background piano music royalty free 4 minutes"),
-        ("Uplifting Strings - Trang Trọng", "uplifting corporate opening ceremony piano strings background music royalty free"),
-        ("Positive Piano - Khởi Đầu Mới", "hopeful positive opening ceremony piano background music royalty free"),
-        ("Elegant Jazz - Đón Khách", "polished soft jazz welcome corporate event background music royalty free"),
-        ("Inspirational Piano - Truyền Cảm Hứng", "inspiring piano corporate opening ceremony background music royalty free"),
-        ("Cinematic Welcome - Khai Mạc", "cinematic uplifting opening ceremony piano strings background music royalty free"),
+        ("Welcome Piano - Chào Mừng",             "cinematic piano elegant"),
+        ("Uplifting Strings - Trang Trọng",       "orchestral strings uplifting"),
+        ("Positive Piano - Khởi Đầu Mới",         "ambient cinematic warm"),
+        ("Elegant Jazz - Đón Khách",              "jazz piano lounge"),
+        ("Inspirational Piano - Truyền Cảm Hứng", "classical orchestral inspiring"),
+        ("Cinematic Welcome - Khai Mạc",          "cinematic epic welcome"),
     ], "khai_mac")},
+
     "trao_thuong": {"name": "2. TRAO THƯỞNG", "short": "TRAO THƯỞNG", "color": "#B7950B", "default_volume": 55, "tracks": create_session_tracks([
-        ("Award Fanfare - Vinh Danh", "elegant award ceremony fanfare orchestral winner entrance background music royalty free"),
-        ("Triumphant Victory - Chiến Thắng", "triumphant award victory celebration orchestral background music royalty free"),
-        ("Recognition Orchestra - Ghi Nhận", "inspiring recognition awards ceremony background orchestral music royalty free"),
-        ("Uplifting Success - Thành Công", "uplifting success celebration corporate awards background music royalty free"),
-        ("Cinematic Awards - Vinh Quang", "cinematic awards presentation strings brass background music royalty free"),
-        ("Grand Achievement - Tự Hào", "grand achievement celebration orchestral award fanfare background music royalty free"),
+        ("Award Fanfare - Vinh Danh",        "fanfare triumphant orchestral"),
+        ("Triumphant Victory - Chiến Thắng", "victory heroic cinematic"),
+        ("Recognition Orchestra - Ghi Nhận", "award ceremony orchestral"),
+        ("Uplifting Success - Thành Công",   "brass symphony triumph"),
+        ("Cinematic Awards - Vinh Quang",    "cinematic glory grand"),
+        ("Grand Achievement - Tự Hào",       "epic triumphant majestic"),
     ], "trao_thuong")},
+
     "game1": {"name": "3. GAME 1", "short": "GAME 1", "color": "#7C3AED", "default_volume": 60, "tracks": create_session_tracks([
-        ("Quiz Show Groove - Đố Vui", "clean energetic quiz show game background music royalty free"),
-        ("Fast Trivia Challenge - Thử Thách", "upbeat fast paced trivia game show music royalty free"),
-        ("Game Show Tension - Kịch Tính", "playful game show suspense build music no timer voice royalty free"),
-        ("Competition Energy - Thi Đấu", "high energy team competition game music clean drums brass royalty free"),
-        ("Team Challenge Beat - Đồng Đội", "upbeat team challenge game show background music royalty free"),
-        ("Quiz Finale - Bứt Phá", "exciting quiz round finale game show music clean royalty free"),
+        ("Quiz Show Groove - Đố Vui",        "electronic quiz upbeat"),
+        ("Fast Trivia Challenge - Thử Thách", "upbeat game show"),
+        ("Game Show Tension - Kịch Tính",    "energetic electronic dramatic"),
+        ("Competition Energy - Thi Đấu",     "percussion drum powerful"),
+        ("Team Challenge Beat - Đồng Đội",   "synth electronic playful"),
+        ("Quiz Finale - Bứt Phá",            "rock electronic energetic"),
     ], "game1")},
+
     "game2": {"name": "4. GAME 2", "short": "GAME 2", "color": "#0E7490", "default_volume": 60, "tracks": create_session_tracks([
-        ("Team Party Groove - Kết Nối", "upbeat team party challenge funky music clean royalty free"),
-        ("Playful Funk Challenge - Vui Nhộn", "playful sophisticated funk game background music royalty free"),
-        ("Upbeat Party Instrumental - Sôi Động", "lively upbeat party groove clean corporate event music royalty free"),
-        ("Cheerful Competition - Cạnh Tranh", "cheerful team competition game music brass percussion royalty free"),
-        ("Dance Game Groove - Nhịp Điệu", "energetic dance game funky pop music clean royalty free"),
-        ("Feel-Good Celebration - Hứng Khởi", "feel good celebration upbeat party background music royalty free"),
+        ("Team Party Groove - Kết Nối",          "funk groove party"),
+        ("Playful Funk Challenge - Vui Nhộn",    "party funk electronic"),
+        ("Upbeat Party Instrumental - Sôi Động", "disco dance upbeat"),
+        ("Cheerful Competition - Cạnh Tranh",    "pop cheerful dance"),
+        ("Dance Game Groove - Nhịp Điệu",        "dance pop groove"),
+        ("Feel-Good Celebration - Hứng Khởi",    "electronic upbeat party"),
     ], "game2")},
+
     "quay_thuong": {"name": "5. QUAY THƯỞNG", "short": "QUAY THƯỞNG", "color": "#DB2777", "default_volume": 60, "tracks": create_session_tracks([
-        ("Lucky Draw Suspense - Hồi Hộp", "lucky draw suspense rising orchestral background music royalty free"),
-        ("Wheel Spin Build - Vòng Quay", "wheel spin prize draw anticipation rhythmic suspense music royalty free"),
-        ("Drumroll Anticipation - Trống Hội", "drumroll anticipation prize ceremony percussion music royalty free"),
-        ("Winner Reveal Fanfare - Công Bố", "winner reveal fanfare triumphant background music royalty free"),
-        ("Mystery Prize Reveal - Bí Ẩn", "mystery prize reveal elegant suspense strings music royalty free"),
-        ("Grand Prize Celebration - Giải Thưởng", "grand prize draw ceremony tension build winner fanfare music royalty free"),
+        ("Lucky Draw Suspense - Hồi Hộp",    "suspense cinematic tension"),
+        ("Wheel Spin Build - Vòng Quay",     "dramatic mystery tension"),
+        ("Drumroll Anticipation - Trống Hội","drumroll tension build"),
+        ("Winner Reveal Fanfare - Công Bố",  "mystery strings dramatic"),
+        ("Mystery Prize Reveal - Bí Ẩn",     "orchestral suspense build"),
+        ("Grand Prize Celebration - Giải Thưởng", "percussion dramatic epic"),
     ], "quay_thuong")},
+
     "khai_tiec": {"name": "6. KHAI TIỆC", "short": "KHAI TIỆC", "color": "#C0392B", "default_volume": 75, "tracks": create_session_tracks([
-        ("Party Opening Groove - Khai Tiệc", "elegant upbeat party opening celebration background music royalty free"),
-        ("Celebration Dance Pop - Bùng Nổ", "upbeat celebratory dance pop clean event party music royalty free"),
-        ("Cheers & Toast Groove - Nâng Ly", "festive cheers toast celebration groove music royalty free"),
-        ("Dance Floor Energy - Sôi Nổi", "polished dance floor energy funky party background music royalty free"),
-        ("Festive Disco Funk - Rộn Ràng", "festive disco funk upbeat corporate celebration music royalty free"),
-        ("YEP Celebration Finale - Đêm Tiệc", "year end party celebration uplifting dance music royalty free"),
+        ("Party Opening Groove - Khai Tiệc","edm dance party"),
+        ("Celebration Dance Pop - Bùng Nổ", "disco house party"),
+        ("Cheers & Toast Groove - Nâng Ly", "funk celebration groove"),
+        ("Dance Floor Energy - Sôi Nổi",    "electronic dance upbeat"),
+        ("Festive Disco Funk - Rộn Ràng",   "party house beat"),
+        ("YEP Celebration Finale - Đêm Tiệc","energetic electronic party"),
     ], "khai_tiec")},
 }
 
@@ -227,8 +188,19 @@ def is_track_title_excluded(title: str, track: Track) -> bool:
 
 
 def is_track_title_relevant(title: str, track: Track) -> bool:
+    # Luôn True — không loại bài, chỉ xếp hạng bằng track_relevance_score.
+    return True
+
+
+def track_relevance_score(title: str, track: Track) -> int:
+    """Đếm số relevance_terms khớp trong title. Càng cao càng phù hợp."""
     relevance_terms = track.get("relevance_terms", [])
-    return not relevance_terms or _contains_any_term(title, relevance_terms)
+    if not relevance_terms:
+        return 0
+    return sum(
+        1 for term in relevance_terms
+        if _contains_any_term(title, [term])
+    )
 
 
 def select_video_in_duration_range(
@@ -280,10 +252,7 @@ def is_track_duration_valid(duration, track: Track, max_duration=None) -> bool:
 
 
 def is_track_title_valid(title: str, track: Track) -> bool:
-    return not is_track_title_excluded(title, track) and is_track_title_relevant(
-        title,
-        track,
-    )
+    return not is_track_title_excluded(title, track)
 
 
 def session_duration_seconds(durations: Iterable[Optional[float]]) -> float:

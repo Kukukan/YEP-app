@@ -2,12 +2,14 @@
 
 import html
 import json
+import os
 import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlparse
 from urllib.request import Request, urlopen
+from services.jamendo_source import JamendoSearcher
 
 from domain import (
     Track,
@@ -19,14 +21,7 @@ from domain import (
 
 _USER_AGENT = "YEP-Music-Controller/1.0"
 _AUDIO_EXTENSIONS = {
-    ".mp3",
-    ".wav",
-    ".ogg",
-    ".oga",
-    ".flac",
-    ".m4a",
-    ".aiff",
-    ".opus",
+    ".mp3", ".wav", ".ogg", ".oga", ".flac", ".m4a", ".aiff", ".opus",
 }
 _SEARCH_STOP_WORDS = {
     "a", "an", "and", "background", "clean", "event", "fast", "free",
@@ -53,6 +48,7 @@ class FreeMusicSourceSearcher:
             Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]],
             List[MusicCandidate],
         ] = {}
+        self._jamendo = JamendoSearcher(os.getenv("JAMENDO_CLIENT_ID", ""))
 
     def search(
         self,
@@ -73,6 +69,10 @@ class FreeMusicSourceSearcher:
 
         candidates: List[MusicCandidate] = []
         for source_name, search in (
+            # Jamendo chỉ bật khi có JAMENDO_CLIENT_ID hợp lệ.
+            # Đăng ký miễn phí tại https://devportal.jamendo.com
+            # Sau khi có key: uncomment dòng dưới.
+            # ("Jamendo", self._jamendo.search),
             ("Wikimedia Commons", self._search_commons),
             ("Internet Archive", self._search_archive),
         ):
@@ -95,7 +95,7 @@ class FreeMusicSourceSearcher:
             "generator": "search",
             "gsrsearch": "filetype:audio " + " ".join(terms[:2]),
             "gsrnamespace": "6",
-            "gsrlimit": "3",
+            "gsrlimit": "20",
             "prop": "videoinfo",
             "viprop": "url|mediatype|metadata|extmetadata",
             "viextmetadatafilter": (
@@ -117,7 +117,6 @@ class FreeMusicSourceSearcher:
             if (
                 not title
                 or is_track_title_excluded(title, track)
-                or not is_track_title_relevant(title, track)
                 or not url
                 or not _is_commons_download_url(url)
                 or duration is None
@@ -151,9 +150,9 @@ class FreeMusicSourceSearcher:
     ) -> List[MusicCandidate]:
         title_terms = " OR ".join(f'"{term}"' for term in terms)
         params = {
-            "q": f"mediatype:audio AND title:({title_terms}) AND licenseurl:*",
-            "fl[]": ["identifier", "title", "licenseurl"],
-            "rows": "5",
+            "q": f"mediatype:audio AND title:({title_terms})",
+            "fl[]": ["identifier", "title", "licenseurl", "collection"],
+            "rows": "20",
             "page": "1",
             "output": "json",
         }
@@ -169,16 +168,7 @@ class FreeMusicSourceSearcher:
             if not identifier:
                 continue
             document_title = str(document.get("title") or "")
-            indexed_license = _license_data(
-                "",
-                "",
-                str(document.get("licenseurl") or ""),
-            )
-            if (
-                is_track_title_excluded(document_title, track)
-                or not is_track_title_relevant(document_title, track)
-                or not indexed_license
-            ):
+            if is_track_title_excluded(document_title, track):
                 continue
             item_url = "https://archive.org/metadata/" + quote(str(identifier))
             try:
@@ -191,11 +181,7 @@ class FreeMusicSourceSearcher:
             if not license_info:
                 continue
             title = str(metadata.get("title") or document.get("title") or "")
-            if (
-                not title
-                or is_track_title_excluded(title, track)
-                or not is_track_title_relevant(title, track)
-            ):
+            if not title or is_track_title_excluded(title, track):
                 continue
             license_name, license_url, attribution = license_info
             source_page = f"https://archive.org/details/{quote(str(identifier))}"
@@ -234,29 +220,56 @@ def _fetch_json(url: str) -> dict:
         return json.loads(response.read().decode("utf-8"))
 
 
+_MUSIC_KEYWORDS = {
+    "piano", "jazz", "rock", "pop", "edm", "house", "disco", "funk",
+    "dance", "party", "celebration", "fanfare", "orchestral", "epic",
+    "ambient", "cinematic", "energetic", "suspense", "drumroll",
+    "strings", "percussion", "classical", "acoustic", "electronic",
+    "synth", "trance", "techno", "drum", "bass", "guitar", "violin",
+    "trumpet", "quiz", "trivia", "game", "challenge", "upbeat",
+    "playful", "happy", "cheerful", "toast", "cheers", "reveal",
+    "prize", "lucky", "wheel", "tension", "mystery", "dramatic",
+    "victory", "triumph", "award", "winner", "heroic", "battle",
+    "brass", "symphony", "groove",
+}
+
+
 def _source_search_terms(query: str, track: Track) -> Tuple[str, ...]:
-    normalized_query = normalize_track_text(query)
-    preferred = []
-    for term in track.get("relevance_terms", []):
-        normalized_term = normalize_track_text(term)
-        if normalized_term and f" {normalized_term} " in f" {normalized_query} ":
-            preferred.append(normalized_term)
-    words = [
-        word for word in normalized_query.split()
-        if word not in _SEARCH_STOP_WORDS and not word.isdigit()
-    ]
-    prioritized = preferred[:1]
-    if len(preferred) > 1:
-        prioritized.append(preferred[-1])
-    terms = []
-    for normalized_term in prioritized + preferred[1:-1] + words:
-        if (
-            normalized_term
-            and normalized_term not in terms
-            and len(terms) < 4
-        ):
-            terms.append(normalized_term)
-    return tuple(terms)
+    query_words = (
+        query.casefold()
+        .replace(",", " ")
+        .replace(".", " ")
+        .replace("-", " ")
+        .split()
+    )
+
+    # Ưu tiên 1: giữ đúng từ khóa nhạc có trong query gốc
+    query_seeds = [w for w in query_words if w in _MUSIC_KEYWORDS and len(w) >= 3]
+    if query_seeds:
+        return tuple(query_seeds[:2])
+
+    # Ưu tiên 2: query ngắn (1-2 từ) → dùng luôn
+    if 0 < len(query_words) <= 2:
+        meaningful = [
+            w for w in query_words
+            if len(w) >= 3 and w not in _SEARCH_STOP_WORDS
+        ]
+        if meaningful:
+            return tuple(meaningful[:2])
+
+    # Ưu tiên 3: fallback sang relevance terms
+    relevance_words = " ".join(
+        track.get("relevance_terms", [])
+    ).casefold().split()
+    seeds = [w for w in relevance_words if w in _MUSIC_KEYWORDS]
+    if seeds:
+        return tuple(seeds[:2])
+
+    # Cuối cùng
+    for w in query_words:
+        if len(w) >= 5 and w not in _SEARCH_STOP_WORDS and not w.isdigit():
+            return (w,)
+    return ()
 
 
 def _as_duration(value) -> Optional[float]:
@@ -301,30 +314,52 @@ def _metadata_text(metadata: dict, key: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", str(value)))).strip()
 
 
-def _license_data(license_code: str, license_name: str, license_url: str):
+def _license_data(
+    license_code: str,
+    license_name: str,
+    license_url: str,
+) -> Optional[Tuple[str, str]]:
     code = license_code.casefold().strip()
     name = license_name.casefold().strip()
     url = license_url.casefold().strip()
-    is_public_domain = (
+
+    # Reject mọi license NonCommercial
+    if (
+        "by-nc" in code
+        or "by-nc" in name
+        or "/by-nc" in url
+        or "noncommercial" in name
+        or "non-commercial" in name
+    ):
+        return None
+
+    # Public Domain / CC0
+    if (
         code in {"pd", "cc0"}
         or "public domain" in name
         or "publicdomain/zero" in url
         or "publicdomain/mark" in url
-    )
-    is_cc_by = (
-        (code.startswith("cc-by-") or "/licenses/by/" in url)
-        and "by-sa" not in code
-        and "by-nc" not in code
-        and "by-nd" not in code
-        and "/by-sa/" not in url
-        and "/by-nc" not in url
-        and "/by-nd" not in url
-    )
-    if is_public_domain:
-        return "Public domain / CC0", license_url or "https://creativecommons.org/publicdomain/zero/1.0/"
-    if is_cc_by:
-        return license_name or license_code, license_url
+    ):
+        return (
+            "Public domain / CC0",
+            license_url or "https://creativecommons.org/publicdomain/zero/1.0/",
+        )
+
+    # CC BY, CC BY-SA, CC BY-ND — đều OK cho playback
+    if (
+        code.startswith("cc-by")
+        or "cc by" in name
+        or "cc-by" in name
+        or "/licenses/by" in url
+        or "creative commons attribution" in name
+    ):
+        return license_name or license_code or "CC BY", license_url
+
     return None
+
+
+# Backwards-compatible alias — music_download_service.py import tên này
+verified_reuse_license = _license_data
 
 
 def _commons_license(metadata: dict):
@@ -350,8 +385,7 @@ def _archive_license(metadata: dict):
     license_code = str(metadata.get("license") or "")
     license_name = str(metadata.get("rights") or "")
     accepted = _license_data(license_code, license_name, license_url)
-    if not accepted:
-        return None
+
     attribution = " | ".join(
         str(value).strip()
         for value in (
@@ -361,4 +395,21 @@ def _archive_license(metadata: dict):
         )
         if value
     )
-    return accepted[0], accepted[1], attribution
+
+    if accepted:
+        return accepted[0], accepted[1], attribution
+
+    # Fallback: collection PD của IA
+    collection = metadata.get("collection") or []
+    if isinstance(collection, str):
+        collection = [collection]
+    collection_text = " ".join(str(c) for c in collection).casefold()
+    PD_COLLECTIONS = (
+        "publicdomain", "public_domain",
+        "78rpm", "georgeblood", "great78",
+        "netlabels",
+    )
+    if any(k in collection_text for k in PD_COLLECTIONS):
+        return "Public domain (assumed)", "", attribution
+
+    return None

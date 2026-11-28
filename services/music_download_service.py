@@ -5,6 +5,8 @@ import tempfile
 import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 from domain import (
     MAX_SESSION_DURATION_SECONDS,
@@ -30,6 +32,22 @@ try:
 except Exception:
     yt_dlp = None
 
+
+_USER_AGENT = "YEP-Music-Controller/1.0"
+
+# Host cho phép tải TRỰC TIẾP qua urllib (không qua yt-dlp)
+_DIRECT_DOWNLOAD_HOSTS = (
+    "upload.wikimedia.org",
+    "commons.wikimedia.org",
+    "archive.org",
+    "api.jamendo.com",
+    "storage.jamendo.com",
+    "prod-1.storage.jamendo.com",
+    "prod-2.storage.jamendo.com",
+)
+
+# MCI Windows chỉ phát được mp3/wav → chỉ nhận hai định dạng này
+_PLAYABLE_EXTS = {".mp3", ".wav"}
 
 _DURATION_HINT = re.compile(
     r"\b\d+(?:\s*-\s*\d+)?\s*minutes?\b",
@@ -83,6 +101,28 @@ class _CaptureLogger:
             self.errors.append(str(message)[:300])
 
 
+def _is_direct_audio_url(url: str) -> bool:
+    """URL trực tiếp từ host cho phép — tải bằng urllib, không cần yt-dlp."""
+    parsed = urlparse(url)
+    if parsed.scheme != "https":
+        return False
+    host = (parsed.hostname or "").casefold()
+    if host.endswith(".archive.org"):
+        return True
+    return host in _DIRECT_DOWNLOAD_HOSTS
+
+
+def _candidate_extension(candidate: MusicCandidate) -> str:
+    return os.path.splitext(urlparse(candidate.url).path)[1].lower()
+
+
+def _candidate_is_supported(candidate: MusicCandidate) -> bool:
+    """Loại sớm candidate có định dạng MCI không phát được."""
+    if not _is_direct_audio_url(candidate.url):
+        return True  # YouTube/khác — để yt-dlp xử lý (nếu có)
+    return _candidate_extension(candidate) in _PLAYABLE_EXTS
+
+
 class MusicDownloadService:
     def __init__(self, track_validator: TrackValidator):
         self.track_validator = track_validator
@@ -90,20 +130,16 @@ class MusicDownloadService:
 
     @property
     def available(self) -> bool:
-        return yt_dlp is not None
+        # Luôn khả dụng nhờ Wikimedia/IA; yt-dlp chỉ để mở rộng thêm
+        return True
 
     def download_session(
         self,
         session: Session,
         output_folder: str,
-        ffmpeg_path: str,
+        ffmpeg_path: Optional[str] = None,
         on_track_progress: Optional[Callable[[str], None]] = None,
     ) -> DownloadResult:
-        if not self.available:
-            raise RuntimeError("yt-dlp is unavailable")
-        if not ffmpeg_path:
-            raise RuntimeError("ffmpeg is unavailable")
-
         os.makedirs(output_folder, exist_ok=True)
         errors: List[str] = []
         failed_tracks = []
@@ -275,6 +311,11 @@ class MusicDownloadService:
                                     temp_folder,
                                     ffmpeg_path,
                                     logger,
+                                    candidate=(
+                                        candidate
+                                        if isinstance(candidate, MusicCandidate)
+                                        else None
+                                    ),
                                 )
                                 candidate_title = (
                                     candidate.title
@@ -467,60 +508,61 @@ class MusicDownloadService:
     ) -> Tuple[List[MusicCandidate], str]:
         candidates: List[MusicCandidate] = []
         search_errors: List[str] = []
-        try:
-            options = {
-                "quiet": True,
-                "no_warnings": True,
-                "noprogress": True,
-                "no_color": True,
-                "logger": logger,
-                "ignoreerrors": True,
-                "noplaylist": True,
-                "extract_flat": False,
-                "skip_download": True,
-                "socket_timeout": 20,
-            }
-            with yt_dlp.YoutubeDL(options) as downloader:
-                info = downloader.extract_info(
-                    f"ytsearch{search_count}:{query}",
-                    download=False,
-                )
-            entries = []
-            if info:
-                if "entries" in info and info["entries"]:
-                    entries = list(info["entries"])
-                elif "id" in info:
-                    entries = [info]
-            for entry in entries:
-                video_url = select_video_in_duration_range(
-                    [entry],
-                    (
-                        track["min_dur"]
-                        if minimum_duration is None
-                        else minimum_duration
-                    ),
-                    max_duration,
-                    track.get("exclude_terms", []),
-                    track.get("relevance_terms", []),
-                )
-                if video_url:
-                    candidates.append(
-                        MusicCandidate(
-                            title=str(entry.get("title") or ""),
-                            url=video_url,
-                            duration=float(entry["duration"]),
-                            source="YouTube",
-                            source_page=str(
-                                entry.get("webpage_url") or video_url
-                            ),
-                            license_name="License not verified",
-                            license_url="",
-                        )
+        if yt_dlp is not None:
+            try:
+                options = {
+                    "quiet": True,
+                    "no_warnings": True,
+                    "noprogress": True,
+                    "no_color": True,
+                    "logger": logger,
+                    "ignoreerrors": True,
+                    "noplaylist": True,
+                    "extract_flat": False,
+                    "skip_download": True,
+                    "socket_timeout": 20,
+                }
+                with yt_dlp.YoutubeDL(options) as downloader:
+                    info = downloader.extract_info(
+                        f"ytsearch{search_count}:{query}",
+                        download=False,
                     )
-        except Exception as error:
-            last_error = str(error)[:300]
-            errors.append(last_error)
-            search_errors.append(last_error)
+                entries = []
+                if info:
+                    if "entries" in info and info["entries"]:
+                        entries = list(info["entries"])
+                    elif "id" in info:
+                        entries = [info]
+                for entry in entries:
+                    video_url = select_video_in_duration_range(
+                        [entry],
+                        (
+                            track["min_dur"]
+                            if minimum_duration is None
+                            else minimum_duration
+                        ),
+                        max_duration,
+                        track.get("exclude_terms", []),
+                        [],  # bỏ relevance filter — domain.is_track_title_relevant đã True
+                    )
+                    if video_url:
+                        candidates.append(
+                            MusicCandidate(
+                                title=str(entry.get("title") or ""),
+                                url=video_url,
+                                duration=float(entry["duration"]),
+                                source="YouTube",
+                                source_page=str(
+                                    entry.get("webpage_url") or video_url
+                                ),
+                                license_name="License not verified",
+                                license_url="",
+                            )
+                        )
+            except Exception as error:
+                last_error = str(error)[:300]
+                errors.append(last_error)
+                search_errors.append(last_error)
 
         previous_error_count = len(errors)
         free_candidates = self.free_music_sources.search(
@@ -539,6 +581,7 @@ class MusicDownloadService:
                 minimum <= candidate.duration <= max_duration
                 and not is_track_title_excluded(candidate.title, track)
                 and is_track_title_relevant(candidate.title, track)
+                and _candidate_is_supported(candidate)
             ):
                 candidates.append(candidate)
 
@@ -550,6 +593,7 @@ class MusicDownloadService:
                     if candidate.source in (
                         "Wikimedia Commons",
                         "Internet Archive",
+                        "Jamendo",
                     )
                     else 1
                 ),
@@ -600,8 +644,64 @@ class MusicDownloadService:
     def _format_minutes(seconds: int) -> str:
         return f"{seconds / 60:.1f}".rstrip("0").rstrip(".")
 
+    def _download(
+        self,
+        video_url: str,
+        temp_folder: str,
+        ffmpeg_path: Optional[str],
+        logger: _CaptureLogger,
+        candidate: Optional[MusicCandidate] = None,
+    ) -> List[str]:
+        if _is_direct_audio_url(video_url):
+            return self._download_direct(video_url, temp_folder, candidate)
+        if yt_dlp is None:
+            raise RuntimeError(
+                "Cần cài yt-dlp để tải nguồn này: pip install yt-dlp"
+            )
+        if not ffmpeg_path:
+            raise RuntimeError(
+                "Cần ffmpeg để tải nguồn này: pip install imageio-ffmpeg"
+            )
+        return self._download_ytdlp(video_url, temp_folder, ffmpeg_path, logger)
+
     @staticmethod
-    def _download(video_url, temp_folder, ffmpeg_path, logger):
+    def _download_direct(
+        url: str,
+        temp_folder: str,
+        candidate: Optional[MusicCandidate],
+    ) -> List[str]:
+        parsed = urlparse(url)
+        ext = os.path.splitext(parsed.path)[1].lower()
+        if ext not in _PLAYABLE_EXTS:
+            raise ValueError(
+                f"Định dạng {ext or 'không rõ'} không phát được trên Windows MCI "
+                f"— chỉ nhận .mp3 và .wav"
+            )
+        title = candidate.title if candidate else "track"
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).strip(" .") or "track"
+        stem = stem[:150]
+        filename = f"{stem}{ext}"
+        filepath = os.path.join(temp_folder, filename)
+        counter = 2
+        while os.path.exists(filepath):
+            filepath = os.path.join(temp_folder, f"{stem} ({counter}){ext}")
+            counter += 1
+        request = Request(url, headers={"User-Agent": _USER_AGENT})
+        with urlopen(request, timeout=60) as response, open(filepath, "wb") as output:
+            while True:
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                output.write(chunk)
+        return [filepath]
+
+    @staticmethod
+    def _download_ytdlp(
+        video_url: str,
+        temp_folder: str,
+        ffmpeg_path: str,
+        logger: _CaptureLogger,
+    ) -> List[str]:
         options = {
             "format": "bestaudio/best",
             "outtmpl": os.path.join(temp_folder, "%(title)s [%(id)s].%(ext)s"),
@@ -625,8 +725,12 @@ class MusicDownloadService:
         }
         with yt_dlp.YoutubeDL(options) as downloader:
             downloader.download([video_url])
-        return [
-            os.path.join(temp_folder, filename)
-            for filename in os.listdir(temp_folder)
-            if filename.lower().endswith(".mp3")
-        ]
+        result = []
+        for filename in os.listdir(temp_folder):
+            full_path = os.path.join(temp_folder, filename)
+            if not os.path.isfile(full_path):
+                continue
+            ext = os.path.splitext(filename)[1].lower()
+            if ext in _PLAYABLE_EXTS:
+                result.append(full_path)
+        return result
