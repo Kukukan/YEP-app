@@ -121,7 +121,7 @@ class SelectVideoDurationTests(unittest.TestCase):
             "https://www.youtube.com/watch?v=quizmusic01",
         )
 
-    def test_relaxed_relevance_still_rejects_excluded_titles(self):
+    def test_generic_titles_do_not_match_a_session_even_without_exclusions(self):
         track = SESSIONS["game1"]["tracks"][0]
         entries = [
             {
@@ -136,6 +136,55 @@ class SelectVideoDurationTests(unittest.TestCase):
             },
         ]
 
+        self.assertIsNone(
+            select_video_in_duration_range(
+                entries,
+                track["min_dur"],
+                track["max_dur"],
+                track["exclude_terms"],
+                track["relevance_terms"],
+            ),
+        )
+
+    def test_lyrical_music_is_allowed_when_its_title_matches_the_session(self):
+        track = SESSIONS["trao_thuong"]["tracks"][0]
+        entry = {
+            "title": "Award Ceremony Fanfare with Lyrics",
+            "duration": 240,
+            "webpage_url": "https://example.com/award-lyrics",
+        }
+
+        self.assertEqual(
+            select_video_in_duration_range(
+                [entry],
+                track["min_dur"],
+                track["max_dur"],
+                track["exclude_terms"],
+                track["relevance_terms"],
+            ),
+            "https://example.com/award-lyrics",
+        )
+
+    def test_podcast_and_talk_show_results_are_excluded(self):
+        track = SESSIONS["game1"]["tracks"][0]
+        entries = [
+            {
+                "id": "quizpodcast01",
+                "title": "Quiz Show Podcast Background Music",
+                "duration": 240,
+            },
+            {
+                "id": "quiztalkshow1",
+                "title": "Quiz Challenge Talk Show",
+                "duration": 240,
+            },
+            {
+                "title": "Energetic Quiz Show Challenge",
+                "duration": 240,
+                "webpage_url": "https://example.com/quiz-music",
+            },
+        ]
+
         self.assertEqual(
             select_video_in_duration_range(
                 entries,
@@ -143,9 +192,8 @@ class SelectVideoDurationTests(unittest.TestCase):
                 track["max_dur"],
                 track["exclude_terms"],
                 track["relevance_terms"],
-                require_relevance=False,
             ),
-            "https://www.youtube.com/watch?v=generic0001",
+            "https://example.com/quiz-music",
         )
 
     def test_permissive_exclusions_allow_relevant_metadata_terms(self):
@@ -306,8 +354,8 @@ class SessionPlaylistTests(unittest.TestCase):
         tracks = SESSIONS["trao_thuong"]["tracks"][:2]
         with tempfile.TemporaryDirectory() as folder:
             for name in (
-                "01_Generic Royalty Free Background Music.mp3",
-                "02_Award Ceremony Orchestral Fanfare.mp3",
+                "01_auto_Generic Royalty Free Background Music.mp3",
+                "02_auto_Award Ceremony Orchestral Fanfare.mp3",
             ):
                 open(os.path.join(folder, name), "wb").close()
 
@@ -320,31 +368,35 @@ class SessionPlaylistTests(unittest.TestCase):
         self.assertIsNone(slots[0])
         self.assertEqual(
             os.path.basename(slots[1]),
-            "02_Award Ceremony Orchestral Fanfare.mp3",
+            "02_auto_Award Ceremony Orchestral Fanfare.mp3",
         )
 
-    def test_strict_download_is_preferred_over_relaxed_download(self):
+    def test_user_placed_music_is_mapped_by_its_session_folder(self):
         track = SESSIONS["trao_thuong"]["tracks"][0]
         with tempfile.TemporaryDirectory() as folder:
-            for name in (
-                "01_Award Ceremony Fanfare.mp3",
-                "01_relaxed_Generic Instrumental.mp3",
-            ):
-                open(os.path.join(folder, name), "wb").close()
+            path = os.path.join(folder, "My chosen song.mp3")
+            open(path, "wb").close()
 
-            future = os.path.join(folder, "01_relaxed_Generic Instrumental.mp3")
-            later = os.path.getmtime(future) + 3600
-            os.utime(future, (later, later))
             with patch(
                 "services.music_library.get_audio_duration",
                 return_value=240,
             ):
                 slots = map_session_files(folder, [track])
 
-        self.assertEqual(
-            os.path.basename(slots[0]),
-            "01_Award Ceremony Fanfare.mp3",
-        )
+        self.assertEqual(slots[0], path)
+
+    def test_legacy_relaxed_file_cannot_bypass_session_matching(self):
+        track = SESSIONS["trao_thuong"]["tracks"][0]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "01_relaxed_Generic Instrumental.mp3")
+            open(path, "wb").close()
+            with patch(
+                "services.music_library.get_audio_duration",
+                return_value=240,
+            ):
+                slots = map_session_files(folder, [track])
+
+        self.assertIsNone(slots[0])
 
     def test_each_session_requires_matching_title_and_rejects_bad_styles(self):
         examples = {

@@ -3,7 +3,8 @@
 import sys
 import tkinter as tk
 
-from config import MUSIC_DIR, VIDEO_DIR
+from config import MUSIC_DIR, VIDEO_DIR, ensure_media_directories
+from domain import SESSIONS
 from services.audio_service import MciAudioService
 from services.music_download_service import MusicDownloadService
 from services.music_library import MusicLibrary
@@ -13,6 +14,7 @@ from ui.main_window import MainWindow
 
 
 def create_main_window(root: tk.Tk) -> MainWindow:
+    ensure_media_directories(SESSIONS.keys())
     music_library = MusicLibrary(MUSIC_DIR)
     return MainWindow(
         root,

@@ -4,7 +4,17 @@ from dataclasses import dataclass
 from typing import List, Protocol
 
 
-VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".avi")
+VIDEO_EXTENSIONS = (
+    ".mp4",
+    ".mov",
+    ".mkv",
+    ".avi",
+    ".m4v",
+    ".webm",
+    ".wmv",
+    ".mpeg",
+    ".mpg",
+)
 
 
 @dataclass(frozen=True)
@@ -31,12 +41,20 @@ class VideoLibrary:
 
     def list_videos(self) -> List[str]:
         os.makedirs(self.video_root, exist_ok=True)
-        return [
-            os.path.join(self.video_root, filename)
-            for filename in sorted(os.listdir(self.video_root), key=str.casefold)
-            if filename.lower().endswith(VIDEO_EXTENSIONS)
-            and os.path.isfile(os.path.join(self.video_root, filename))
-        ]
+        paths = []
+        for root, directories, filenames in os.walk(self.video_root):
+            directories.sort(key=str.casefold)
+            for filename in filenames:
+                path = os.path.join(root, filename)
+                if (
+                    filename.casefold().endswith(VIDEO_EXTENSIONS)
+                    and os.path.isfile(path)
+                ):
+                    paths.append(path)
+        return sorted(
+            paths,
+            key=lambda path: os.path.relpath(path, self.video_root).casefold(),
+        )
 
     def import_files(self, paths: List[str]) -> VideoImportResult:
         os.makedirs(self.video_root, exist_ok=True)

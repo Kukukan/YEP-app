@@ -25,6 +25,12 @@ def run_audio_and_media_test() -> None:
     if not downloader.available:
         raise SystemExit("Required media dependencies are missing")
 
+    import yt_dlp
+
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as ydl:
+        for extractor_name in ("YoutubeSearch", "Youtube", "Generic"):
+            ydl.get_info_extractor(extractor_name)
+
     import imageio_ffmpeg
 
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()

@@ -101,6 +101,3 @@ class MciAudioService:
             return None
         return self._send(f"status {self._alias} mode").strip().lower()
 
-    def get_busy(self) -> bool:
-        return self.get_mode() == "playing"
-

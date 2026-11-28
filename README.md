@@ -24,16 +24,22 @@ Quy trình cài dependencies, chạy kiểm thử chọn video ngắn, kiểm tr
 quyền ghi dữ liệu, đóng gói bằng PyInstaller, rồi kiểm tra runtime, giao diện,
 âm thanh MCI với tên file Unicode, và phát một video mẫu trên file EXE.
 File phát hành ở
-`dist\YEP-Music-Controller.exe`. Dữ liệu được lưu trong thư mục `media` tại
-working directory khi chạy app: `media\music` và `media\videos`. Vì vậy app cần
-quyền ghi ở thư mục chạy; có thể chạy từ thư mục khác để dùng một bộ media riêng.
+`dist\YEP-Music-Controller.exe`. Dữ liệu mặc định nằm trong `media` cạnh file
+EXE (khi chạy source thì cạnh `app.py`), không phụ thuộc shortcut mở app từ
+working directory nào. Nếu chưa có media cạnh app nhưng phát hiện thư viện cũ
+trong working directory, app tiếp tục dùng thư viện cũ đó. App tự tạo đầy đủ
+cây thư mục khi khởi chạy, gồm `media\music\<session>` cho sáu session và
+`media\videos`. Người dùng có thể chép nhạc MP3/WAV vào thư mục session tương
+ứng và video vào `media\videos` trước hoặc sau khi mở app; nhạc đặt thủ công
+được nhận theo thư mục session, còn video được quét cả thư mục con. App cần
+quyền ghi ở thư mục chứa EXE.
 
 Build nên dùng cùng phiên bản Windows/Python cho từng đợt phát hành; kiểm thử
 EXE trên máy Windows sạch trước khi gửi cho khách hàng.
 
 ## Cấu trúc mã nguồn
 - `app.py`: composition root, nối các service với UI và khởi chạy app/smoke-test.
-- `config.py`: chỉ xác định thư mục media theo working directory lúc chạy app.
+- `config.py`: xác định thư mục media cạnh app và tương thích với thư viện cũ.
 - `ui/main_window.py`: dựng giao diện, nhận thao tác và cập nhật trạng thái hiển thị.
 - `domain.py`: cấu hình session, kiểu dữ liệu và quy tắc playlist/thời lượng.
 - `controllers/playback_controller.py`: xử lý lệnh phát/tạm dừng/dừng và thời điểm hết bài.
@@ -45,7 +51,12 @@ EXE trên máy Windows sạch trước khi gửi cho khách hàng.
 - `services/video_library.py`: quét, import và sao chép video vào thư viện.
 - `services/video_service.py`: khởi chạy ffmpeg, trích tiếng và đọc frame video.
 - `services/display_service.py`: phát hiện màn hình phụ trên Windows.
+- `hooks/hook-yt_dlp.py`: chỉ đóng gói các thành phần yt-dlp và tài nguyên EJS cần thiết.
 - `tests/`: unit tests và smoke tests chạy độc lập khỏi app core.
+
+Để giảm kích thước EXE, yt-dlp chỉ đóng gói extractor YouTube/Generic và không
+kèm các tích hợp tùy chọn không được app sử dụng. FFmpeg vẫn được đóng gói để
+phát video và chuyển đổi âm thanh không phụ thuộc cài đặt bên ngoài.
 
 ## 6 Session - CHỈ NHẠC NỀN
 1. **KHAI MẠC - Leader phát biểu** (30%) - Piano nhẹ, không lời
@@ -72,11 +83,19 @@ Trong app này chỉ cần:
   đúng thư mục session, thay file đang liên kết ở slot đó và giữ file cũ làm dự
   phòng. App kiểm tra thời lượng và giới hạn tổng session 30 phút; vì bạn chủ
   động chọn file nên bộ lọc tên bài/genre tự động không áp dụng cho file này.
+- Nhạc MP3/WAV tự chép vào `media\music\<session>` cũng hiện trong Playlist theo
+  đúng session và có thể phát bằng các nút điều khiển. Với file đặt thủ công,
+  thư mục quyết định session; app vẫn kiểm tra thời lượng và từ khóa nội dung bị
+  loại. File tải tự động có tiền tố `NN_auto_` và bắt buộc khớp từ khóa session.
 
-## Chỉnh volume nấc 5%
-- Nút `- 5%` / `+ 5%` trên app
-- Phím `↑` / `+` = +5%, `↓` / `-` = -5%
-- Phím `M` = Tắt tiếng, `Space` = Phát / Dừng, `S` = Dừng nhạc, `Esc` = Dừng VIDEO
+## Phím tắt
+- `←` / `→`: chọn bài trước / bài kế tiếp trong session; không tự phát.
+- `↑` / `↓`: tăng / giảm âm lượng 5%. `+` / `-` và phím cộng/trừ số cũng
+  thực hiện đúng chức năng âm lượng này.
+- `Space`: phát / tạm dừng nhạc; `S`: dừng nhạc; `M`: bật / tắt tiếng.
+- `Esc`: dừng video; `1`-`6`: chuyển session tương ứng.
+- Tạm dừng / tiếp tục video bằng nút điều khiển video trong app. `Space` chỉ
+  điều khiển nhạc, không đổi chức năng theo cửa sổ đang được focus.
 
 ## Tải nhạc tự động
 - Bấm `Tải nhạc Session này` hoặc `Tải TẤT CẢ 6 Session`
@@ -85,15 +104,21 @@ Trong app này chỉ cần:
   không có kết quả nào tải được, app mới mở rộng từng bước 30 giây (5:01-5:30,
   rồi 5:31-6:00), tối đa 6 phút và vẫn giữ tổng playlist trong giới hạn 30 phút.
 - Truy vấn được tinh chỉnh theo từng session (chào mừng, vinh danh, trò chơi,
-  quay thưởng, khai tiệc). App ưu tiên kết quả có tiêu đề liên quan; nếu chưa
-  tải được, sẽ thử thêm kết quả có tiêu đề chung chung. Các từ khóa thể loại
-  thực sự không phù hợp vẫn luôn bị loại ở cả hai lượt, như sinh nhật, nội dung
-  thiếu nhi, karaoke/lời bài hát, âm thanh hiệu ứng, nhạc ngủ/thiền hoặc nội
-  dung phản cảm. Những từ mô tả metadata như “official video” và chủ đề có thể
-  dùng được trong sự kiện như countdown không còn tự động loại kết quả.
+  quay thưởng, khai tiệc). Chỉ tải khi tiêu đề kết quả khớp từ khóa riêng của
+  session; không có lượt fallback nhận tiêu đề chung chung. Podcast, talk show,
+  phỏng vấn, spoken word, audiobook, âm thanh hiệu ứng, karaoke, nội dung thiếu
+  nhi, nhạc ngủ/thiền và nội dung phản cảm bị loại. Nhạc có lời vẫn được phép
+  nếu tiêu đề khớp session; từ “lyrics” không còn là lý do loại bài.
+- Tìm kiếm còn mở rộng tới Wikimedia Commons và Internet Archive, sau đó mới
+  chọn ứng viên theo thời lượng, mức liên quan và từ khóa loại trừ. Chỉ nhận
+  file có giấy phép Public Domain, CC0 hoặc CC BY; không nhận giấy phép
+  NonCommercial, ShareAlike, NoDerivatives hoặc không xác định. File CC BY có
+  file `.attribution.txt` đi kèm để giữ thông tin tác giả và giấy phép. Kết quả
+  YouTube hiện vẫn dựa vào tiêu đề tìm kiếm; trạng thái giấy phép của YouTube
+  chưa được xác minh tự động.
 - Bộ lọc tải tự động dựa trên tiêu đề file/kết quả tìm kiếm; app không phân tích
-  âm thanh bằng mô hình nhận diện thể loại. Hãy kiểm tra bài nghe thử trước khi
-  sử dụng sự kiện; có thể chọn file riêng cho từng bài bằng nút thay file.
+  âm thanh bằng mô hình nhận diện thể loại, nên hãy nghe thử trước khi sử dụng
+  sự kiện. Có thể chọn file riêng cho từng bài bằng nút thay file.
 - File cũ không phù hợp sẽ được ẩn khỏi playlist và không bị xóa; bấm tải lại
   để tìm bài thay thế phù hợp.
 - App hiển thị tên file/thời lượng thực tế và ánh xạ tiền tố `01`-`06` vào đúng thứ tự bài trong thư mục session.
@@ -105,7 +130,9 @@ Trong app này chỉ cần:
 
 ## Video nền
 - Bấm `Import Video` để chọn nhiều file cùng lúc; app chép chúng vào
-  `media/videos` và đưa vào danh sách, không tự phát.
+  `media/videos` và đưa vào danh sách, không tự phát. App cũng tự quét video đã
+  có sẵn trong thư mục này và các thư mục con, với định dạng
+  `MP4/MOV/MKV/AVI/M4V/WEBM/WMV/MPEG/MPG`.
 - Chọn video trong danh sách rồi bấm `▶ Phát Video`. Nếu máy chiếu/màn hình
   thứ hai được Windows nhận diện, hình chạy toàn màn hình trên đó, còn app điều
   khiển vẫn ở màn laptop. Nếu không có màn hình thứ hai, video chạy trong app.
