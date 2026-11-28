@@ -14,10 +14,15 @@ from domain import (
     is_track_title_excluded,
     is_track_title_relevant,
     select_video_in_duration_range,
+    session_duration_seconds,
 )
 from services.music_library import (
     is_manual_override_file,
-    is_relaxed_search_file,
+    is_manual_placed_file,
+)
+from services.free_music_sources import (
+    FreeMusicSourceSearcher,
+    MusicCandidate,
 )
 
 try:
@@ -81,6 +86,7 @@ class _CaptureLogger:
 class MusicDownloadService:
     def __init__(self, track_validator: TrackValidator):
         self.track_validator = track_validator
+        self.free_music_sources = FreeMusicSourceSearcher()
 
     @property
     def available(self) -> bool:
@@ -106,6 +112,16 @@ class MusicDownloadService:
         logger = _CaptureLogger(errors)
         tracks = session["tracks"]
         resolved_durations: List[Optional[float]] = [None] * len(tracks)
+        unnumbered_existing = []
+        for filename in os.listdir(output_folder):
+            if not filename.lower().endswith((".mp3", ".wav")):
+                continue
+            number, separator, _ = filename.partition("_")
+            if separator and number.isdigit():
+                continue
+            unnumbered_existing.append(
+                os.path.join(output_folder, filename)
+            )
 
         for index, track in enumerate(tracks):
             prefix = f"{index + 1:02d}_"
@@ -120,19 +136,19 @@ class MusicDownloadService:
                 for path in existing
                 if self.track_validator.is_valid_track(path, track)
             ]
-            manual_existing = [
+            manual_overrides = [
                 path for path in valid_existing if is_manual_override_file(path)
             ]
-            if manual_existing:
-                valid_existing = manual_existing
-            else:
-                strict_existing = [
-                    path
-                    for path in valid_existing
-                    if not is_relaxed_search_file(path)
-                ]
-                if strict_existing:
-                    valid_existing = strict_existing
+            manual_existing = [
+                path for path in valid_existing if is_manual_placed_file(path)
+            ]
+            valid_existing = manual_overrides or manual_existing or valid_existing
+            if not valid_existing:
+                for path in unnumbered_existing[:]:
+                    if self.track_validator.is_valid_track(path, track):
+                        valid_existing = [path]
+                        unnumbered_existing.remove(path)
+                        break
             if valid_existing:
                 path = max(valid_existing, key=os.path.getmtime)
                 duration = self.track_validator.get_track_duration(path)
@@ -175,7 +191,7 @@ class MusicDownloadService:
                 base_max_duration = min(track["max_dur"], max_duration)
                 queries = (
                     track["query"],
-                    track["title"] + " instrumental no copyright",
+                    track["title"] + " background music no copyright",
                 )
                 search_ranges = [(track["min_dur"], base_max_duration, 5)]
                 minimum_extension_duration = base_max_duration + 1
@@ -215,132 +231,192 @@ class MusicDownloadService:
                         if on_track_progress:
                             on_track_progress(f"{message}: {track['title']}")
 
-                    for require_relevance in (True, False):
+                    for query in queries:
                         if success:
                             break
-                        if not require_relevance and on_track_progress:
-                            on_track_progress(
-                                "Chưa tải được bài khớp tiêu đề session; "
-                                "thử thêm kết quả không thuộc thể loại bị loại: "
-                                f"{track['title']}"
-                            )
+                        lower_limit = (
+                            minimum_duration
+                            if range_index == 0
+                            else minimum_duration - 1
+                        )
+                        lower_minutes = self._format_minutes(lower_limit)
+                        upper_minutes = self._format_minutes(search_max_duration)
+                        search_query = _DURATION_HINT.sub("", query).strip()
+                        search_query += (
+                            f" {lower_minutes}-{upper_minutes} minutes"
+                        )
 
-                        for query in queries:
+                        candidates, search_error = self._search(
+                            search_query,
+                            track,
+                            search_max_duration,
+                            search_count,
+                            logger,
+                            errors,
+                            minimum_duration=minimum_duration,
+                        )
+                        if not candidates:
+                            if not track_error:
+                                track_error = search_error
+                            continue
+
+                        for candidate in candidates:
+                            video_url = (
+                                candidate.url
+                                if isinstance(candidate, MusicCandidate)
+                                else candidate
+                            )
+                            if video_url in attempted_urls:
+                                continue
+                            attempted_urls.add(video_url)
+                            try:
+                                downloaded = self._download(
+                                    video_url,
+                                    temp_folder,
+                                    ffmpeg_path,
+                                    logger,
+                                )
+                                candidate_title = (
+                                    candidate.title
+                                    if isinstance(candidate, MusicCandidate)
+                                    else ""
+                                )
+                                title_valid_downloads = [
+                                    path
+                                    for path in downloaded
+                                    if not is_track_title_excluded(
+                                        os.path.basename(path),
+                                        track,
+                                    )
+                                    and not is_track_title_excluded(
+                                        candidate_title
+                                        or os.path.basename(path),
+                                        track,
+                                    )
+                                    and is_track_title_relevant(
+                                        candidate_title
+                                        or os.path.basename(path),
+                                        track,
+                                    )
+                                ]
+                                measured_downloads = [
+                                    (
+                                        path,
+                                        self.track_validator.get_track_duration(
+                                            path
+                                        ),
+                                    )
+                                    for path in title_valid_downloads
+                                ]
+                                valid_downloads = [
+                                    (path, duration)
+                                    for path, duration in measured_downloads
+                                    if duration is not None
+                                    and duration >= minimum_duration
+                                    and is_track_duration_valid(
+                                        duration,
+                                        track,
+                                        search_max_duration,
+                                    )
+                                ]
+                                if valid_downloads:
+                                    downloaded_path, duration = valid_downloads[0]
+                                    downloaded_filename = os.path.basename(
+                                        downloaded_path
+                                    )
+                                    filename = downloaded_filename
+                                    if (
+                                        isinstance(candidate, MusicCandidate)
+                                        and candidate.title
+                                    ):
+                                        extension = (
+                                            os.path.splitext(downloaded_filename)[1]
+                                            or ".mp3"
+                                        )
+                                        candidate_stem = re.sub(
+                                            r'[<>:"/\\|?*\x00-\x1f]',
+                                            "_",
+                                            candidate.title,
+                                        )
+                                        candidate_stem = os.path.splitext(
+                                            candidate_stem
+                                        )[0].strip(" .")
+                                        if candidate_stem:
+                                            filename = (
+                                                f"{candidate_stem[:180]}{extension}"
+                                            )
+                                    target = os.path.join(
+                                        output_folder,
+                                        prefix + "auto_" + filename,
+                                    )
+                                    requires_attribution = (
+                                        isinstance(candidate, MusicCandidate)
+                                        and candidate.license_name
+                                        != "Public domain / CC0"
+                                    )
+                                    while os.path.exists(target) or (
+                                        requires_attribution
+                                        and os.path.exists(
+                                            target + ".attribution.txt"
+                                        )
+                                    ):
+                                        stem, extension = os.path.splitext(target)
+                                        target = (
+                                            f"{stem} [updated-{time.time_ns()}]"
+                                            f"{extension}"
+                                        )
+                                    attribution_temp_path = None
+                                    if isinstance(candidate, MusicCandidate):
+                                        attribution_temp_path = (
+                                            downloaded_path
+                                            + ".attribution.txt"
+                                        )
+                                        self._write_attribution_file(
+                                            attribution_temp_path,
+                                            candidate,
+                                        )
+                                    try:
+                                        shutil.move(downloaded_path, target)
+                                        if attribution_temp_path and os.path.exists(
+                                            attribution_temp_path
+                                        ):
+                                            shutil.move(
+                                                attribution_temp_path,
+                                                target + ".attribution.txt",
+                                            )
+                                    except OSError:
+                                        for partial_path in (
+                                            target,
+                                            target + ".attribution.txt",
+                                        ):
+                                            if os.path.exists(partial_path):
+                                                os.remove(partial_path)
+                                        raise
+                                    resolved_durations[index] = duration
+                                    success = True
+                                    successful_tracks += 1
+                                elif not downloaded:
+                                    track_error = (
+                                        "Tệp âm thanh không được tạo sau khi tải."
+                                    )
+                                elif not title_valid_downloads:
+                                    track_error = (
+                                        "Tiêu đề bài không khớp session hoặc "
+                                        "thuộc nội dung bị loại."
+                                    )
+                                else:
+                                    track_error = (
+                                        "Tệp tải về nằm ngoài khoảng "
+                                        f"{self._format_duration(minimum_duration)}-"
+                                        f"{self._format_duration(search_max_duration)}"
+                                    )
+                            except Exception as error:
+                                track_error = str(error)[:400]
+                                errors.append(track_error)
+                                time.sleep(1)
+
                             if success:
                                 break
-                            lower_limit = (
-                                minimum_duration
-                                if range_index == 0
-                                else minimum_duration - 1
-                            )
-                            lower_minutes = self._format_minutes(lower_limit)
-                            upper_minutes = self._format_minutes(search_max_duration)
-                            search_query = _DURATION_HINT.sub("", query).strip()
-                            search_query += (
-                                f" {lower_minutes}-{upper_minutes} minutes"
-                            )
-                            effective_search_count = (
-                                search_count
-                                if require_relevance
-                                else search_count + 5
-                            )
-
-                            video_urls, search_error = self._search(
-                                search_query,
-                                track,
-                                search_max_duration,
-                                effective_search_count,
-                                logger,
-                                errors,
-                                minimum_duration=minimum_duration,
-                                require_relevance=require_relevance,
-                            )
-                            if not video_urls:
-                                if not track_error:
-                                    track_error = search_error
-                                continue
-
-                            for video_url in video_urls:
-                                if video_url in attempted_urls:
-                                    continue
-                                attempted_urls.add(video_url)
-                                try:
-                                    downloaded = self._download(
-                                        video_url,
-                                        temp_folder,
-                                        ffmpeg_path,
-                                        logger,
-                                    )
-                                    title_valid_downloads = [
-                                        path
-                                        for path in downloaded
-                                        if not is_track_title_excluded(
-                                            os.path.basename(path),
-                                            track,
-                                        )
-                                    ]
-                                    measured_downloads = [
-                                        (
-                                            path,
-                                            self.track_validator.get_track_duration(
-                                                path
-                                            ),
-                                        )
-                                        for path in title_valid_downloads
-                                    ]
-                                    valid_downloads = [
-                                        (path, duration)
-                                        for path, duration in measured_downloads
-                                        if duration is not None
-                                        and duration >= minimum_duration
-                                        and is_track_duration_valid(
-                                            duration,
-                                            track,
-                                            search_max_duration,
-                                        )
-                                    ]
-                                    if valid_downloads:
-                                        downloaded_path, duration = valid_downloads[0]
-                                        filename = os.path.basename(downloaded_path)
-                                        if not is_track_title_relevant(filename, track):
-                                            prefix_to_use = prefix + "relaxed_"
-                                        else:
-                                            prefix_to_use = prefix
-                                        target = os.path.join(
-                                            output_folder,
-                                            prefix_to_use + filename,
-                                        )
-                                        if os.path.exists(target):
-                                            stem, extension = os.path.splitext(target)
-                                            target = (
-                                                f"{stem} [updated-{time.time_ns()}]"
-                                                f"{extension}"
-                                            )
-                                        shutil.move(downloaded_path, target)
-                                        resolved_durations[index] = duration
-                                        success = True
-                                        successful_tracks += 1
-                                    elif not downloaded:
-                                        track_error = (
-                                            "Tệp âm thanh không được tạo sau khi tải."
-                                        )
-                                    elif not title_valid_downloads:
-                                        track_error = (
-                                            "Tiêu đề bài tải về thuộc thể loại bị loại."
-                                        )
-                                    else:
-                                        track_error = (
-                                            "Tệp tải về nằm ngoài khoảng "
-                                            f"{self._format_duration(minimum_duration)}-"
-                                            f"{self._format_duration(search_max_duration)}"
-                                        )
-                                except Exception as error:
-                                    track_error = str(error)[:400]
-                                    errors.append(track_error)
-                                    time.sleep(1)
-
-                                if success:
-                                    break
             finally:
                 shutil.rmtree(temp_folder)
 
@@ -360,7 +436,7 @@ class MusicDownloadService:
 
     @staticmethod
     def _max_allowed_duration(index, tracks, resolved_durations) -> int:
-        used_duration = sum(duration or 0 for duration in resolved_durations)
+        used_duration = session_duration_seconds(resolved_durations)
         remaining_minimum = sum(
             track["min_dur"]
             for other_index, (track, duration) in enumerate(
@@ -388,8 +464,9 @@ class MusicDownloadService:
         logger: _CaptureLogger,
         errors: List[str],
         minimum_duration: Optional[int] = None,
-        require_relevance: bool = True,
-    ) -> Tuple[List[str], str]:
+    ) -> Tuple[List[MusicCandidate], str]:
+        candidates: List[MusicCandidate] = []
+        search_errors: List[str] = []
         try:
             options = {
                 "quiet": True,
@@ -414,8 +491,6 @@ class MusicDownloadService:
                     entries = list(info["entries"])
                 elif "id" in info:
                     entries = [info]
-            video_urls = []
-            seen_urls = set()
             for entry in entries:
                 video_url = select_video_in_duration_range(
                     [entry],
@@ -426,25 +501,93 @@ class MusicDownloadService:
                     ),
                     max_duration,
                     track.get("exclude_terms", []),
-                    (
-                        track.get("relevance_terms", [])
-                        if require_relevance
-                        else []
-                    ),
+                    track.get("relevance_terms", []),
                 )
-                if video_url and video_url not in seen_urls:
-                    seen_urls.add(video_url)
-                    video_urls.append(video_url)
-            if video_urls:
-                return video_urls, ""
-            return [], (
-                f"Không tìm thấy bài dài {track['min_dur'] // 60}-"
-                f"{max_duration // 60} phút cho query này"
-            )
+                if video_url:
+                    candidates.append(
+                        MusicCandidate(
+                            title=str(entry.get("title") or ""),
+                            url=video_url,
+                            duration=float(entry["duration"]),
+                            source="YouTube",
+                            source_page=str(
+                                entry.get("webpage_url") or video_url
+                            ),
+                            license_name="License not verified",
+                            license_url="",
+                        )
+                    )
         except Exception as error:
             last_error = str(error)[:300]
             errors.append(last_error)
-            return [], last_error
+            search_errors.append(last_error)
+
+        previous_error_count = len(errors)
+        free_candidates = self.free_music_sources.search(
+            query,
+            track,
+            errors,
+        )
+        search_errors.extend(errors[previous_error_count:])
+        minimum = (
+            track["min_dur"]
+            if minimum_duration is None
+            else minimum_duration
+        )
+        for candidate in free_candidates:
+            if (
+                minimum <= candidate.duration <= max_duration
+                and not is_track_title_excluded(candidate.title, track)
+                and is_track_title_relevant(candidate.title, track)
+            ):
+                candidates.append(candidate)
+
+        candidates.sort(
+            key=lambda candidate: (
+                not is_track_title_relevant(candidate.title, track),
+                (
+                    0
+                    if candidate.source in (
+                        "Wikimedia Commons",
+                        "Internet Archive",
+                    )
+                    else 1
+                ),
+            )
+        )
+        unique_candidates = []
+        seen_urls = set()
+        for candidate in candidates:
+            if candidate.url not in seen_urls:
+                seen_urls.add(candidate.url)
+                unique_candidates.append(candidate)
+        if unique_candidates:
+            return unique_candidates, ""
+        if search_errors:
+            return [], "; ".join(search_errors)
+        return [], (
+            f"Không tìm thấy bài dài {track['min_dur'] // 60}-"
+            f"{max_duration // 60} phút cho query này"
+        )
+
+    @staticmethod
+    def _write_attribution_file(
+        attribution_path: str,
+        candidate: MusicCandidate,
+    ) -> None:
+        if candidate.license_name == "Public domain / CC0":
+            return
+        lines = [
+            f"Title: {candidate.title}",
+            f"Source: {candidate.source}",
+            f"Source page: {candidate.source_page}",
+            f"License: {candidate.license_name}",
+            f"License URL: {candidate.license_url}",
+        ]
+        if candidate.attribution:
+            lines.append(f"Attribution: {candidate.attribution}")
+        with open(attribution_path, "x", encoding="utf-8") as attribution_file:
+            attribution_file.write("\n".join(lines) + "\n")
 
     @staticmethod
     def _format_duration(seconds: int) -> str:

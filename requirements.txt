@@ -1,3 +1,5 @@
-yt-dlp[default]>=2025.11.12
+yt-dlp>=2025.11.12
+yt-dlp-ejs>=0.8.0
+certifi>=2024.2.2
 imageio-ffmpeg>=0.4.8
 mutagen>=1.46

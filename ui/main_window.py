@@ -171,8 +171,16 @@ class MainWindow:
         tk.Button(ctrl, text="⏭", font=("Segoe UI", 16), bg="#334155", fg="white", width=3, relief="flat", command=self.next_track).grid(row=0, column=2, padx=4)
         row2 = tk.Frame(right, bg="#1E293B")
         row2.pack(pady=2)
-        tk.Button(row2, text="⏸ TẠM DỪNG", font=("Segoe UI", 9, "bold"), bg="#F59E0B", fg="white", width=12, relief="flat", command=self.pause_music).pack(side="left", padx=4)
-        tk.Button(row2, text="⏹ DỪNG NHẠC", font=("Segoe UI", 9, "bold"), bg="#EF4444", fg="white", width=12, relief="flat", command=self.stop_music).pack(side="left", padx=4)
+        tk.Button(
+            row2,
+            text="⏹ DỪNG NHẠC",
+            font=("Segoe UI", 9, "bold"),
+            bg="#EF4444",
+            fg="white",
+            width=12,
+            relief="flat",
+            command=self.stop_music,
+        ).pack()
         vol_box = tk.Frame(right, bg="#0F172A", highlightthickness=1, highlightbackground="#334155")
         vol_box.pack(fill="x", padx=12, pady=(14, 6))
         tk.Label(vol_box, text="🔊  ÂM LƯỢNG", font=("Segoe UI", 10, "bold"), bg="#0F172A", fg="white").pack(pady=(10, 2))
@@ -207,31 +215,86 @@ class MainWindow:
         self.download_label.pack(fill="x")
         footer = tk.Frame(self.root, bg="#0F172A")
         footer.pack(fill="x", padx=16, pady=(0, 10))
-        tk.Label(footer, text="Chỉ nút ▶ PHÁT mới phát nhạc - Đổi bài / Đổi session không tự phát  •  ↑ / ↓: Volume  •  Space: Phát / Dừng  •  Esc: Dừng Video  •  1-6: Đổi Session", font=("Segoe UI", 8), bg="#0F172A", fg="#64748B", anchor="w").pack(fill="x")
+        tk.Label(
+            footer,
+            text=(
+                "← / →: Đổi bài  •  ↑ / ↓: Âm lượng ±5%  •  Space: "
+                "Phát / Tạm dừng nhạc  •  S: Dừng nhạc  •  M: Tắt tiếng  •  "
+                "Esc: Dừng video  •  1-6: Chọn session"
+            ),
+            font=("Segoe UI", 8),
+            bg="#0F172A",
+            fg="#64748B",
+            anchor="w",
+        ).pack(fill="x")
 
     def bind_keys(self):
-        self.root.bind("<Up>", lambda e: self.change_volume(5))
-        self.root.bind("<Down>", lambda e: self.change_volume(-5))
-        self.root.bind("<plus>", lambda e: self.change_volume(5))
-        self.root.bind("<KP_Add>", lambda e: self.change_volume(5))
-        self.root.bind("<minus>", lambda e: self.change_volume(-5))
-        self.root.bind("<KP_Subtract>", lambda e: self.change_volume(-5))
-        self.root.bind("<F11>", lambda e: self.change_volume(-5))
-        self.root.bind("<F12>", lambda e: self.change_volume(5))
-        self.root.bind("<space>", lambda e: self.toggle_play())
-        self.root.bind("<s>", lambda e: self.stop_music())
-        self.root.bind("<S>", lambda e: self.stop_music())
-        self.root.bind("<Escape>", lambda e: self.stop_video())
-        self.root.bind("<m>", lambda e: self.mute_toggle())
-        self.root.bind("<M>", lambda e: self.mute_toggle())
-        self.root.bind("1", lambda e: self.switch_session("khai_mac"))
-        self.root.bind("2", lambda e: self.switch_session("trao_thuong"))
-        self.root.bind("3", lambda e: self.switch_session("game1"))
-        self.root.bind("4", lambda e: self.switch_session("game2"))
-        self.root.bind("5", lambda e: self.switch_session("quay_thuong"))
-        self.root.bind("6", lambda e: self.switch_session("khai_tiec"))
-        self.root.bind("<Right>", lambda e: self.next_track())
-        self.root.bind("<Left>", lambda e: self.prev_track())
+        shortcuts = {
+            "<Up>": lambda: self.change_volume(5),
+            "<Down>": lambda: self.change_volume(-5),
+            "<plus>": lambda: self.change_volume(5),
+            "<KP_Add>": lambda: self.change_volume(5),
+            "<minus>": lambda: self.change_volume(-5),
+            "<KP_Subtract>": lambda: self.change_volume(-5),
+            "<space>": self.toggle_play,
+            "<s>": self.stop_music,
+            "<S>": self.stop_music,
+            "<Escape>": self.stop_video,
+            "<m>": self.mute_toggle,
+            "<M>": self.mute_toggle,
+            "1": lambda: self.switch_session("khai_mac"),
+            "2": lambda: self.switch_session("trao_thuong"),
+            "3": lambda: self.switch_session("game1"),
+            "4": lambda: self.switch_session("game2"),
+            "5": lambda: self.switch_session("quay_thuong"),
+            "6": lambda: self.switch_session("khai_tiec"),
+            "<Right>": self.next_track,
+            "<Left>": self.prev_track,
+        }
+        for key, action in shortcuts.items():
+            handler = (
+                self._on_space_key
+                if key == "<space>"
+                else lambda event, callback=action: self._run_shortcut(callback)
+            )
+            self.root.bind(key, handler)
+
+        for widget in self._iter_widgets(self.root):
+            widget.bind("<space>", self._on_space_key)
+
+        for widget in (
+            self.track_listbox,
+            self.video_listbox,
+            self.volume_slider,
+        ):
+            self._bind_arrow_shortcuts(widget)
+
+    def _bind_arrow_shortcuts(self, widget):
+        arrow_actions = {
+            "<Up>": lambda: self.change_volume(5),
+            "<Down>": lambda: self.change_volume(-5),
+            "<Left>": self.prev_track,
+            "<Right>": self.next_track,
+        }
+        for key, action in arrow_actions.items():
+            widget.bind(
+                key,
+                lambda event, callback=action: self._run_shortcut(callback),
+            )
+
+    @staticmethod
+    def _iter_widgets(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from MainWindow._iter_widgets(child)
+
+    @staticmethod
+    def _run_shortcut(action):
+        action()
+        return "break"
+
+    def _on_space_key(self, event):
+        return self._run_shortcut(self.toggle_play)
 
     def scan_local_files(self):
         self.local_files, self.local_durations = self.music_library.scan(SESSIONS)
@@ -264,7 +327,7 @@ class MainWindow:
             self.current_track_idx = (
                 self.visible_track_indices[0] if self.visible_track_indices else 0
             )
-        total_duration = sum(duration or 0 for duration in durations)
+        total_duration = session_duration_seconds(durations)
         self.session_title.config(
             text=f"{info['name']}  •  {total_duration / 60:.1f} / 15-30 phút"
         )
@@ -293,7 +356,7 @@ class MainWindow:
         filename = os.path.splitext(os.path.basename(path))[0]
         prefix, separator, title = filename.partition("_")
         if separator and prefix.isdigit():
-            for marker in ("manual_", "relaxed_"):
+            for marker in ("manual_", "auto_", "relaxed_"):
                 if title.startswith(marker):
                     return title[len(marker):]
             return title
@@ -435,7 +498,7 @@ class MainWindow:
                 self.volume / 100.0,
                 duration,
             )
-            self.play_btn.config(text="⏸ DỪNG", bg="#F59E0B")
+            self.play_btn.config(text="⏸ TẠM DỪNG", bg="#F59E0B")
             self.now_playing.config(text=f"▶ Đang phát: {track_title}\n{info['name']}")
             self.set_status(f"Đang phát • {info['short']} • Vol {self.volume}%", "#22C55E")
         except Exception as error:
@@ -458,7 +521,7 @@ class MainWindow:
             except Exception as error:
                 messagebox.showerror("Lỗi tiếp tục phát", str(error))
                 return
-            self.play_btn.config(text="⏸ DỪNG", bg="#F59E0B")
+            self.play_btn.config(text="⏸ TẠM DỪNG", bg="#F59E0B")
         elif self.playback_controller.is_playing:
             self.pause_music()
         else:
@@ -494,7 +557,8 @@ class MainWindow:
                 self.play_btn.config(text="▶ PHÁT", bg="#22C55E")
             except Exception:
                 pass
-        self._move_track_selection(1)
+        if self._move_track_selection(1) is not None:
+            self._update_track_selection_label()
 
     def prev_track(self):
         if self.playback_controller.is_active:
@@ -506,7 +570,14 @@ class MainWindow:
                 self.play_btn.config(text="▶ PHÁT", bg="#22C55E")
             except Exception:
                 pass
-        self._move_track_selection(-1)
+        if self._move_track_selection(-1) is not None:
+            self._update_track_selection_label()
+
+    def _update_track_selection_label(self):
+        title = self.get_track_title(self.current_session, self.current_track_idx)
+        self.now_playing.config(
+            text=f"Đã chọn: {title}\nBấm ▶ PHÁT để phát"
+        )
 
     def download_current_session(self):
         self.download_controller.download_session(self.current_session)
@@ -663,7 +734,13 @@ class MainWindow:
     def import_video(self):
         paths = filedialog.askopenfilenames(
             title="Import video nền",
-            filetypes=[("Video", "*.mp4 *.mov *.mkv *.avi"), ("All", "*.*")],
+            filetypes=[
+                (
+                    "Video",
+                    "*.mp4 *.mov *.mkv *.avi *.m4v *.webm *.wmv *.mpeg *.mpg",
+                ),
+                ("All", "*.*"),
+            ],
         )
         if not paths:
             return
@@ -940,8 +1017,12 @@ class MainWindow:
             window.attributes("-fullscreen", True)
             label = tk.Label(window, bg="black")
             label.pack(fill="both", expand=True)
-            window.bind("<Escape>", lambda event: self.stop_video())
-            window.bind("<space>", lambda event: self.toggle_video_playback())
+            window.bind(
+                "<Escape>",
+                lambda event: self._run_shortcut(self.stop_video),
+            )
+            window.bind("<space>", self._on_space_key)
+            self._bind_arrow_shortcuts(window)
             window.protocol("WM_DELETE_WINDOW", self._close_projector_window)
         except tk.TclError as error:
             messagebox.showwarning(

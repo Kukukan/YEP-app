@@ -1,18 +1,32 @@
 from PyInstaller.utils.hooks import collect_all
 
-yt_dlp_datas, yt_dlp_binaries, yt_dlp_hiddenimports = collect_all("yt_dlp")
 ffmpeg_datas, ffmpeg_binaries, ffmpeg_hiddenimports = collect_all("imageio_ffmpeg")
 
 a = Analysis(
     ["app.py"],
     pathex=[],
-    binaries=yt_dlp_binaries + ffmpeg_binaries,
-    datas=yt_dlp_datas + ffmpeg_datas,
-    hiddenimports=yt_dlp_hiddenimports + ffmpeg_hiddenimports + ["tests.runtime_smoke"],
-    hookspath=[],
+    binaries=ffmpeg_binaries,
+    datas=ffmpeg_datas,
+    hiddenimports=ffmpeg_hiddenimports + [
+        "yt_dlp.extractor.youtube",
+        "yt_dlp.extractor.generic",
+        "tests.runtime_smoke",
+    ],
+    hookspath=["hooks"],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        "yt_dlp.extractor._extractors",
+        "Cryptodome",
+        "brotli",
+        "requests",
+        "urllib3",
+        "websockets",
+        "secretstorage",
+        "curl_cffi",
+        "sqlite3",
+        "_sqlite3",
+    ],
     noarchive=False,
     optimize=0,
 )

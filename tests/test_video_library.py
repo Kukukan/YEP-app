@@ -21,11 +21,16 @@ class VideoLibraryTests(unittest.TestCase):
                 with open(os.path.join(library.video_root, name), "wb") as media:
                     media.write(b"media")
             os.mkdir(os.path.join(library.video_root, "ignored.mp4"))
+            nested_folder = os.path.join(library.video_root, "clips")
+            os.makedirs(nested_folder)
+            with open(os.path.join(nested_folder, "nested.webm"), "wb") as media:
+                media.write(b"video")
 
             self.assertEqual(
                 library.list_videos(),
                 [
                     os.path.join(library.video_root, "Alpha.mkv"),
+                    os.path.join(library.video_root, "clips", "nested.webm"),
                     os.path.join(library.video_root, "zeta.MP4"),
                 ],
             )

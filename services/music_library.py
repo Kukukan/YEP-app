@@ -11,6 +11,7 @@ from domain import (
     is_track_duration_valid,
     is_track_title_excluded,
     is_track_title_valid,
+    session_duration_seconds,
 )
 
 
@@ -49,7 +50,7 @@ def is_suitable_track_file(path: str, track: Track) -> bool:
     title = os.path.splitext(os.path.basename(path))[0]
     if is_manual_override_file(path):
         title_valid = True
-    elif is_relaxed_search_file(path):
+    elif is_manual_placed_file(path):
         title_valid = not is_track_title_excluded(title, track)
     else:
         title_valid = is_track_title_valid(title, track)
@@ -69,12 +70,28 @@ def is_manual_override_file(path: str) -> bool:
     )
 
 
+def is_auto_download_file(path: str) -> bool:
+    prefix, separator, remainder = os.path.basename(path).partition("_")
+    return bool(
+        separator
+        and prefix.isdigit()
+        and remainder.casefold().startswith("auto_")
+    )
+
+
 def is_relaxed_search_file(path: str) -> bool:
     prefix, separator, remainder = os.path.basename(path).partition("_")
     return bool(
         separator
         and prefix.isdigit()
         and remainder.casefold().startswith("relaxed_")
+    )
+
+
+def is_manual_placed_file(path: str) -> bool:
+    return not (
+        is_auto_download_file(path)
+        or is_relaxed_search_file(path)
     )
 
 
@@ -97,14 +114,23 @@ def map_session_files(folder: str, tracks: List[Track]) -> List[Optional[str]]:
 
     for index, candidates in enumerate(numbered):
         if candidates:
-            manual = [
+            manual_overrides = [
                 path
                 for path in candidates
                 if is_manual_override_file(path)
                 and is_suitable_track_file(path, tracks[index])
             ]
-            if manual:
-                slots[index] = max(manual, key=os.path.getmtime)
+            if manual_overrides:
+                slots[index] = max(manual_overrides, key=os.path.getmtime)
+                continue
+            manually_placed = [
+                path
+                for path in candidates
+                if is_manual_placed_file(path)
+                and is_suitable_track_file(path, tracks[index])
+            ]
+            if manually_placed:
+                slots[index] = max(manually_placed, key=os.path.getmtime)
                 continue
             valid = [
                 path
@@ -112,12 +138,7 @@ def map_session_files(folder: str, tracks: List[Track]) -> List[Optional[str]]:
                 if is_suitable_track_file(path, tracks[index])
             ]
             if valid:
-                manual = [path for path in valid if is_manual_override_file(path)]
-                strict = [
-                    path for path in valid if not is_relaxed_search_file(path)
-                ]
-                preferred = manual or strict or valid
-                slots[index] = max(preferred, key=os.path.getmtime)
+                slots[index] = max(valid, key=os.path.getmtime)
 
     for path in unnumbered:
         for index, track in enumerate(tracks):
@@ -177,7 +198,7 @@ class MusicLibrary:
         output_folder = os.path.join(self.music_root, session_key)
         os.makedirs(output_folder, exist_ok=True)
         existing_files = map_session_files(output_folder, tracks)
-        other_duration = sum(
+        other_duration = session_duration_seconds(
             get_audio_duration(path) or 0
             for index, path in enumerate(existing_files)
             if index != track_index and path
