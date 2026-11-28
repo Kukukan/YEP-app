@@ -11,6 +11,7 @@ from services.music_library import MusicLibrary
 from services.video_library import VideoLibrary
 from services.video_service import VideoPlaybackService
 from ui.main_window import MainWindow
+from dotenv import load_dotenv
 
 
 def create_main_window(root: tk.Tk) -> MainWindow:
@@ -34,6 +35,7 @@ def main() -> None:
         run(sys.argv[1:])
         return
 
+    load_dotenv()
     root = tk.Tk()
     create_main_window(root)
     root.mainloop()
