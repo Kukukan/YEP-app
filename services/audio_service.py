@@ -55,6 +55,8 @@ class MciAudioService:
         if error_code:
             error = ctypes.create_unicode_buffer(256)
             self._mci_get_error(error_code, error, len(error))
+            # In ra terminal để debug
+            print(f"[MCI ERROR {error_code}] {error.value} | CMD: {command}")
             raise RuntimeError(error.value or f"MCI error {error_code}: {command}")
         return buffer.value
 

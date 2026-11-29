@@ -9,7 +9,6 @@ from typing import Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlparse
 from urllib.request import Request, urlopen
-from services.jamendo_source import JamendoSearcher
 
 from domain import (
     Track,
@@ -48,7 +47,12 @@ class FreeMusicSourceSearcher:
             Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]],
             List[MusicCandidate],
         ] = {}
-        self._jamendo = JamendoSearcher(os.getenv("JAMENDO_CLIENT_ID", ""))
+        # Lazy import để tránh circular import nếu dùng Jamendo
+        try:
+            from services.jamendo_source import JamendoSearcher
+            self._jamendo = JamendoSearcher(os.getenv("JAMENDO_CLIENT_ID", ""))
+        except ImportError:
+            self._jamendo = None
 
     def search(
         self,
@@ -68,14 +72,14 @@ class FreeMusicSourceSearcher:
             return self._cache[cache_key]
 
         candidates: List[MusicCandidate] = []
-        for source_name, search in (
-            # Jamendo chỉ bật khi có JAMENDO_CLIENT_ID hợp lệ.
-            # Đăng ký miễn phí tại https://devportal.jamendo.com
-            # Sau khi có key: uncomment dòng dưới.
-            # ("Jamendo", self._jamendo.search),
+        sources_to_check = [
             ("Wikimedia Commons", self._search_commons),
             ("Internet Archive", self._search_archive),
-        ):
+        ]
+        if self._jamendo:
+            sources_to_check.insert(0, ("Jamendo", self._jamendo.search))
+
+        for source_name, search in sources_to_check:
             try:
                 candidates.extend(search(terms, track, errors))
             except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
@@ -242,13 +246,9 @@ def _source_search_terms(query: str, track: Track) -> Tuple[str, ...]:
         .replace("-", " ")
         .split()
     )
-
-    # Ưu tiên 1: giữ đúng từ khóa nhạc có trong query gốc
     query_seeds = [w for w in query_words if w in _MUSIC_KEYWORDS and len(w) >= 3]
     if query_seeds:
         return tuple(query_seeds[:2])
-
-    # Ưu tiên 2: query ngắn (1-2 từ) → dùng luôn
     if 0 < len(query_words) <= 2:
         meaningful = [
             w for w in query_words
@@ -256,16 +256,10 @@ def _source_search_terms(query: str, track: Track) -> Tuple[str, ...]:
         ]
         if meaningful:
             return tuple(meaningful[:2])
-
-    # Ưu tiên 3: fallback sang relevance terms
-    relevance_words = " ".join(
-        track.get("relevance_terms", [])
-    ).casefold().split()
+    relevance_words = " ".join(track.get("relevance_terms", [])).casefold().split()
     seeds = [w for w in relevance_words if w in _MUSIC_KEYWORDS]
     if seeds:
         return tuple(seeds[:2])
-
-    # Cuối cùng
     for w in query_words:
         if len(w) >= 5 and w not in _SEARCH_STOP_WORDS and not w.isdigit():
             return (w,)
@@ -323,7 +317,6 @@ def _license_data(
     name = license_name.casefold().strip()
     url = license_url.casefold().strip()
 
-    # Reject mọi license NonCommercial
     if (
         "by-nc" in code
         or "by-nc" in name
@@ -333,7 +326,6 @@ def _license_data(
     ):
         return None
 
-    # Public Domain / CC0
     if (
         code in {"pd", "cc0"}
         or "public domain" in name
@@ -345,7 +337,6 @@ def _license_data(
             license_url or "https://creativecommons.org/publicdomain/zero/1.0/",
         )
 
-    # CC BY, CC BY-SA, CC BY-ND — đều OK cho playback
     if (
         code.startswith("cc-by")
         or "cc by" in name
@@ -356,10 +347,6 @@ def _license_data(
         return license_name or license_code or "CC BY", license_url
 
     return None
-
-
-# Backwards-compatible alias — music_download_service.py import tên này
-verified_reuse_license = _license_data
 
 
 def _commons_license(metadata: dict):
@@ -399,7 +386,6 @@ def _archive_license(metadata: dict):
     if accepted:
         return accepted[0], accepted[1], attribution
 
-    # Fallback: collection PD của IA
     collection = metadata.get("collection") or []
     if isinstance(collection, str):
         collection = [collection]

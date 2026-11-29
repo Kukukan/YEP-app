@@ -32,27 +32,22 @@ COMMON_EXCLUDED_TRACK_TERMS = [
     "explicit", "uncensored", "porn", "xxx", "nsfw",
     "horror", "gore",
     # Không phải nhạc (spoken content)
-    "podcast", "talk show", "interview",
-    "audiobook", "spoken word",
-    "speech", "lecture", "sermon", "sermons",
-    # Tutorial / giáo dục — không phải nhạc nền biểu diễn
-    "tutorial", "tutorials",
-    "lesson", "lessons",
-    "how to",
-    "learn", "learning",
-    "course", "courses",
-    "masterclass",
-    "beginner",
-    "explained",
-    "walkthrough",
-    # Trailer / teaser phim — không phải nhạc nền độc lập
-    "trailer", "trailers",
-    "teaser", "teasers",
-    "sneak peek",
+    "podcast", "talk show", "interview", "audiobook", 
+    "spoken word", "speech", "lecture", "sermon", "sermons",
+    # Tutorial / Review / Reaction / Vlog / Phân tích
+    "tutorial", "tutorials", "lesson", "lessons", "how to", 
+    "learn", "learning", "course", "courses", "masterclass", 
+    "beginner", "explained", "walkthrough", "review", "reviews", 
+    "reaction", "reactions", "commentary", "vlog", "vlogs",
+    "gameplay", "playthrough", "let's play", "unboxing", 
+    "analysis", "essay", "documentary", "history of", 
+    "how it works", "breakdown", "explanation", "tech", "setup",
+    # Trailer / teaser phim
+    "trailer", "trailers", "teaser", "teasers", "sneak peek",
     # Thiếu nhi
     "kids", "children", "thiếu nhi", "cartoon",
-    # Hiệu ứng âm thanh
-    "sound effect", "timer",
+    # Hiệu ứng âm thanh / Tiếng ồn
+    "sound effect", "timer", "asmr", "white noise", "rain sounds",
 ]
 
 
@@ -96,10 +91,10 @@ def create_session_tracks(
     return [
         {
             "title": title,
-            "dur": "2-8 phút",
-            "min_dur": 120,
-            "max_dur": 480,
-            "fallback_max_dur": 600,
+            "dur": "2.5-5 phút",
+            "min_dur": 150,           # 2.5 phút (để pass test 15-30 phút)
+            "max_dur": 300,           # 5 phút
+            "fallback_max_dur": 600,  # 10 phút (fallback)
             "exclude_terms": list(COMMON_EXCLUDED_TRACK_TERMS),
             "relevance_terms": list(SESSION_RELEVANCE_TERMS[session_key]),
             "query": query,
@@ -188,8 +183,8 @@ def is_track_title_excluded(title: str, track: Track) -> bool:
 
 
 def is_track_title_relevant(title: str, track: Track) -> bool:
-    # Luôn True — không loại bài, chỉ xếp hạng bằng track_relevance_score.
-    return True
+    relevance_terms = track.get("relevance_terms", [])
+    return not relevance_terms or _contains_any_term(title, relevance_terms)
 
 
 def track_relevance_score(title: str, track: Track) -> int:
@@ -252,7 +247,9 @@ def is_track_duration_valid(duration, track: Track, max_duration=None) -> bool:
 
 
 def is_track_title_valid(title: str, track: Track) -> bool:
-    return not is_track_title_excluded(title, track)
+    return not is_track_title_excluded(title, track) and is_track_title_relevant(
+        title, track,
+    )
 
 
 def session_duration_seconds(durations: Iterable[Optional[float]]) -> float:
