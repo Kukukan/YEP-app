@@ -46,8 +46,15 @@ COMMON_EXCLUDED_TRACK_TERMS = [
     "trailer", "trailers", "teaser", "teasers", "sneak peek",
     # Thiếu nhi
     "kids", "children", "thiếu nhi", "cartoon",
+    # Dịp hoặc bản phối không phù hợp chương trình
+    "birthday", "happy birthday", "sinh nhật", "club mix",
     # Hiệu ứng âm thanh / Tiếng ồn
     "sound effect", "timer", "asmr", "white noise", "rain sounds",
+    # Không phù hợp với không khí Year End Party
+    "dark", "darkness", "gloom", "gloomy", "somber", "melancholy",
+    "melancholic", "sad", "sadness", "depressing", "depression",
+    "funeral", "mourning", "doom", "dystopian", "ominous", "creepy",
+    "eerie", "sinister", "haunting", "nightmare", "tragic", "tragedy",
 ]
 
 

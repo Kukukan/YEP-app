@@ -1,24 +1,113 @@
 """Runtime smoke tests used by the build pipeline and packaged executable."""
 
-import io
 import os
 import subprocess
-import sys
 import tempfile
 import time
 import tkinter as tk
 from typing import List
 
-from config import APP_DATA_DIR, MUSIC_DIR
 from app import create_main_window
-from services.audio_service import MciAudioService
+from config import APP_DATA_DIR, MUSIC_DIR
+from services.audio_service import VlcAudioService
 from services.music_download_service import MusicDownloadService
 from services.music_library import MusicLibrary, get_audio_duration
-from services.video_service import (
-    VIDEO_HEIGHT,
-    VIDEO_WIDTH,
-    read_video_frame,
-)
+from services.vlc_runtime import shared_vlc_runtime
+
+
+def _wait_for(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _create_audio_probe(ffmpeg):
+    with tempfile.NamedTemporaryFile(
+        dir=APP_DATA_DIR,
+        prefix=".kiểm-tra-âm-thanh-東京-",
+        suffix=".mp3",
+        delete=False,
+    ) as probe:
+        path = probe.name
+    result = subprocess.run(
+        [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=2",
+            "-t",
+            "2",
+            "-y",
+            path,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=15,
+        check=False,
+    )
+    duration = get_audio_duration(path)
+    if (
+        result.returncode
+        or not os.path.isfile(path)
+        or os.path.getsize(path) == 0
+        or duration is None
+        or not 1.8 <= duration <= 3
+    ):
+        raise SystemExit("ffmpeg could not encode an MP3")
+    return path
+
+
+def _create_video_probe(ffmpeg):
+    with tempfile.NamedTemporaryFile(
+        dir=APP_DATA_DIR,
+        prefix=".video-self-test-東京-",
+        suffix=".mp4",
+        delete=False,
+    ) as probe:
+        path = probe.name
+    result = subprocess.run(
+        [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x180:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100",
+            "-t",
+            "3",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            "-pix_fmt",
+            "yuv420p",
+            "-shortest",
+            "-y",
+            path,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=20,
+        check=False,
+    )
+    if result.returncode or not os.path.isfile(path) or os.path.getsize(path) == 0:
+        raise SystemExit("ffmpeg could not create a video test clip")
+    return path
+
+
 def run_audio_and_media_test() -> None:
     library = MusicLibrary(MUSIC_DIR)
     downloader = MusicDownloadService(library)
@@ -37,102 +126,66 @@ def run_audio_and_media_test() -> None:
     if not ffmpeg or not os.path.isfile(ffmpeg):
         raise SystemExit("Bundled ffmpeg is missing")
 
-    with tempfile.NamedTemporaryFile(
-        dir=APP_DATA_DIR,
-        prefix=".kiểm-tra-âm-thanh-東京-",
-        suffix=".mp3",
-        delete=False,
-    ) as probe:
-        probe_path = probe.name
+    runtime = shared_vlc_runtime()
+    if not runtime.available:
+        raise SystemExit(f"Bundled libVLC runtime is unavailable: {runtime.error}")
+
+    probe_path = _create_audio_probe(ffmpeg)
     try:
-        result = subprocess.run(
-            [
-                ffmpeg,
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=1000:duration=1",
-                "-t",
-                "1",
-                "-y",
-                probe_path,
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=15,
-            check=False,
-        )
-        duration = get_audio_duration(probe_path)
-        if (
-            result.returncode
-            or not os.path.isfile(probe_path)
-            or os.path.getsize(probe_path) == 0
-            or duration is None
-            or not 0.9 <= duration <= 2
-        ):
-            raise SystemExit("ffmpeg could not encode an MP3")
-        audio_service = MciAudioService()
+        audio_service = VlcAudioService(runtime)
         if not audio_service.available:
-            raise SystemExit("Windows MCI audio is unavailable")
+            raise SystemExit("libVLC audio is unavailable")
         audio_service.load(probe_path)
         try:
             if audio_service.get_mode() != "stopped":
-                raise SystemExit("MCI could not open a Unicode-named MP3")
+                raise SystemExit("libVLC could not open a Unicode-named MP3")
             audio_service.set_volume(0)
             audio_service.play()
-            time.sleep(0.15)
-            if audio_service.get_mode() != "playing":
-                raise SystemExit("MCI did not enter the playing state")
+            if not _wait_for(lambda: audio_service.get_mode() == "playing"):
+                raise SystemExit("libVLC did not enter the playing state")
         finally:
-            audio_service.stop()
+            audio_service.close()
     finally:
         if os.path.exists(probe_path):
             os.remove(probe_path)
-
-    video_result = subprocess.run(
-        [
-            ffmpeg,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            f"color=c=black:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:r=1",
-            "-frames:v",
-            "1",
-            "-pix_fmt",
-            "rgb24",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=15,
-        check=False,
-    )
-    if (
-        video_result.returncode
-        or read_video_frame(io.BytesIO(video_result.stdout)) is None
-    ):
-        raise SystemExit("ffmpeg could not decode a video frame")
 
 
 def run_ui_test() -> None:
     root = tk.Tk()
     root.withdraw()
+    app = None
     try:
         app = create_main_window(root)
         root.update_idletasks()
-        expected_indices = [
-            index
-            for index, path in enumerate(app.local_files[app.current_session])
-            if path is not None
-        ]
+        if root.geometry().split("+")[0] != "1180x800":
+            raise SystemExit("The default UI geometry is not 1180x800")
+        if root.minsize() != (1024, 720):
+            raise SystemExit("The UI minimum size is not 1024x720")
+        required_widgets = (
+            "status_label",
+            "session_buttons",
+            "session_title",
+            "track_listbox",
+            "video_label",
+            "video_listbox",
+            "video_import_btn",
+            "video_toggle_btn",
+            "now_playing",
+            "play_btn",
+            "volume_label",
+            "volume_slider",
+            "replace_track_btn",
+            "download_progress",
+            "download_label",
+        )
+        missing_widgets = [name for name in required_widgets if not hasattr(app, name)]
+        if missing_widgets:
+            raise SystemExit(
+                "The UI is missing required widgets: " + ", ".join(missing_widgets)
+            )
+        if len(app.session_buttons) != 6:
+            raise SystemExit("The session selector did not initialize six buttons")
+        expected_indices = list(range(len(app.local_files[app.current_session])))
         if app.visible_track_indices != expected_indices:
             raise SystemExit("The UI track list does not match downloaded music files")
         if app.track_listbox.size() != len(expected_indices):
@@ -145,97 +198,50 @@ def run_ui_test() -> None:
             raise SystemExit("The video import control did not initialize")
         if app.video_listbox.size() != len(app.video_playlist):
             raise SystemExit("The video list does not match imported media")
-        image = tk.PhotoImage(data=b"P6\n1 1\n255\n\x00\x00\x00", format="PPM")
-        if image.width() != 1 or image.height() != 1:
-            raise SystemExit("Tk could not render a PPM frame")
+        if not app.audio_service.available:
+            raise SystemExit("The UI did not initialize bundled libVLC audio")
+        if not app.projector_renderer.available:
+            raise SystemExit("The UI did not initialize bundled libVLC projector")
     finally:
-        root.destroy()
+        if app is not None:
+            app.close()
+        else:
+            root.destroy()
 
 
 def run_video_test() -> None:
     import imageio_ffmpeg
 
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-    with tempfile.NamedTemporaryFile(
-        dir=APP_DATA_DIR,
-        prefix=".video-self-test-",
-        suffix=".mp4",
-        delete=False,
-    ) as probe:
-        video_path = probe.name
-
-    root = None
+    video_path = _create_video_probe(ffmpeg)
+    runtime = shared_vlc_runtime()
+    player = None
+    media = None
     try:
-        result = subprocess.run(
-            [
-                ffmpeg,
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=size=160x90:rate=15",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:sample_rate=44100",
-                "-t",
-                "5",
-                "-c:v",
-                "mpeg4",
-                "-c:a",
-                "aac",
-                "-pix_fmt",
-                "yuv420p",
-                "-shortest",
-                "-y",
-                video_path,
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=20,
-            check=False,
-        )
-        if result.returncode or os.path.getsize(video_path) == 0:
-            raise SystemExit("ffmpeg could not create a video test clip")
-
-        root = tk.Tk()
-        root.withdraw()
-        app = create_main_window(root)
-        app.video_service.ffmpeg_path = ffmpeg
-        app.video_audio_service.set_volume(0)
-        app._show_projector_window = lambda: None
-        rendered = {"frame": False}
-        finish_scheduled = {"value": False}
-        original_on_frame = app.video_controller.on_frame
-
-        def observe_frame(frame):
-            original_on_frame(frame)
-            rendered["frame"] = True
-            if not finish_scheduled["value"]:
-                finish_scheduled["value"] = True
-                root.after_idle(finish)
-
-        app.video_controller.on_frame = observe_frame
-        app.play_video(video_path)
-
-        def finish() -> None:
-            if not root.winfo_exists():
-                return
-            app.stop_video()
-            root.quit()
-
-        root.after(10000, finish)
-        root.mainloop()
-        if not rendered["frame"]:
-            raise SystemExit("The video playback pipeline did not render a frame")
+        if not runtime.available:
+            raise SystemExit(f"Bundled libVLC runtime is unavailable: {runtime.error}")
+        player = runtime.create_player()
+        media = runtime.create_media(video_path)
+        player.set_media(media)
+        player.audio_set_volume(0)
+        if player.play() == -1:
+            raise SystemExit("libVLC could not start the packaged video probe")
+        states = runtime.vlc.State
+        if not _wait_for(
+            lambda: player.get_state()
+            in (states.Opening, states.Buffering, states.Playing, states.Ended),
+            timeout=8,
+        ):
+            raise SystemExit(f"libVLC video state did not advance: {player.get_state()}")
+        if player.get_state() == states.Error:
+            raise SystemExit("libVLC reported an error while decoding video")
     finally:
-        if root is not None:
-            try:
-                root.destroy()
-            except tk.TclError:
-                pass
+        if player is not None:
+            player.stop()
+            player.set_media(None)
+            player.release()
+        if media is not None:
+            media.release()
         if os.path.exists(video_path):
             os.remove(video_path)
 

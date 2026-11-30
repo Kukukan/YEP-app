@@ -192,6 +192,30 @@ class FreeMusicSourceTests(unittest.TestCase):
         commons.assert_called_once()
         archive.assert_called_once()
 
+    def test_search_reports_source_progress_and_contextual_error(self):
+        source = FreeMusicSourceSearcher()
+        progress = []
+        errors = []
+        track = {
+            "title": "Award Fanfare",
+            "relevance_terms": ["award", "fanfare"],
+        }
+        with patch.object(
+            source,
+            "_search_commons",
+            side_effect=TimeoutError("timed out"),
+        ), patch.object(source, "_search_archive", return_value=[]):
+            source.search(
+                "award fanfare instrumental",
+                track,
+                errors,
+                on_progress=progress.append,
+            )
+
+        self.assertTrue(any("Wikimedia Commons" in item for item in progress))
+        self.assertTrue(any("Internet Archive" in item for item in progress))
+        self.assertIn("Wikimedia Commons search: timed out", errors)
+
 
 if __name__ == "__main__":
     unittest.main()

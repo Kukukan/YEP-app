@@ -7,7 +7,15 @@ from unittest.mock import patch
 
 from domain import SESSIONS
 from services.free_music_sources import MusicCandidate
-from services.music_download_service import MusicDownloadService
+from services.music_download_service import (
+    MusicDownloadService,
+    _AUDIO_FILTER,
+    _MAX_ADDITIONAL_CANDIDATE_ATTEMPTS,
+    _MAX_ADDITIONAL_ROUNDS,
+    _MAX_TRACK_CANDIDATE_ATTEMPTS,
+    _file_digest,
+    _build_duration_search_query,
+)
 from services.music_library import MusicLibrary, map_session_files
 
 
@@ -28,6 +36,321 @@ class DownloadedTrackLibrary:
 
 
 class MusicDownloadServiceTests(unittest.TestCase):
+    def test_production_attempt_limits_are_finite(self):
+        self.assertEqual(_MAX_TRACK_CANDIDATE_ATTEMPTS, 5)
+        self.assertEqual(_MAX_ADDITIONAL_ROUNDS, 2)
+        self.assertEqual(_MAX_ADDITIONAL_CANDIDATE_ATTEMPTS, 8)
+
+    def test_search_progress_identifies_youtube_and_fallback_sources(self):
+        track = dict(SESSIONS["khai_mac"]["tracks"][0])
+        service = MusicDownloadService(ExistingTrackLibrary())
+        progress = []
+        service._active_progress = progress.append
+
+        class FailingClient:
+            def __init__(self, options):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def extract_info(self, query, download=False):
+                raise TimeoutError("youtube timed out")
+
+        def fallback(query, track, errors, on_progress=None):
+            on_progress("Đang tìm trên Internet Archive: piano...")
+            return []
+
+        errors = []
+        with patch(
+            "services.music_download_service.yt_dlp",
+            SimpleNamespace(YoutubeDL=FailingClient),
+        ), patch.object(service.free_music_sources, "search", side_effect=fallback):
+            candidates, error = service._search(
+                track["query"], track, 300, 5, SimpleNamespace(), errors
+            )
+
+        self.assertEqual(candidates, [])
+        self.assertIn("YouTube search: youtube timed out", error)
+        self.assertTrue(any("YouTube" in item for item in progress))
+        self.assertTrue(any("Internet Archive" in item for item in progress))
+
+    def test_additional_options_stop_after_two_empty_rounds(self):
+        track = SESSIONS["game1"]["tracks"][0]
+        service = MusicDownloadService(ExistingTrackLibrary())
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            service,
+            "_search",
+            return_value=([], "no candidate"),
+        ) as search:
+            added, error = service._download_additional_options(
+                [track], folder, "ffmpeg", SimpleNamespace(), [], set(), set(),
+                0, None,
+            )
+
+        self.assertEqual(added, 0)
+        self.assertEqual(error, "no candidate")
+        self.assertEqual(search.call_count, 1)
+    def test_search_query_does_not_add_duration_range_terms(self):
+        self.assertEqual(
+            _build_duration_search_query("cinematic piano elegant", 150, 300, False),
+            "cinematic piano elegant",
+        )
+
+    def test_search_accepts_query_match_when_configured_relevance_is_absent(self):
+        track = dict(SESSIONS["khai_mac"]["tracks"][0])
+        entries = [{
+            "title": "Elegant Event Opening Theme",
+            "duration": 241,
+            "webpage_url": "https://example.com/elegant",
+            "categories": [],
+        }]
+        self.assertEqual(
+            self._search_with_fake_client(track, entries),
+            "https://example.com/elegant",
+        )
+    def test_audio_filter_resamples_and_prevents_clipping(self):
+        self.assertIn("aresample=44100", _AUDIO_FILTER)
+        self.assertIn("filter_size=64", _AUDIO_FILTER)
+        self.assertNotIn("resampler=swr", _AUDIO_FILTER)
+        self.assertNotIn("resampler=soxr", _AUDIO_FILTER)
+        self.assertIn("alimiter=limit=0.891251", _AUDIO_FILTER)
+
+    def test_additional_options_fill_budget_without_exceeding_30_minutes(self):
+        tracks = SESSIONS["game1"]["tracks"]
+        candidates = [
+            MusicCandidate(
+                title=f"Energetic Quiz Show Option {index}",
+                url=f"https://example.com/option-{index}",
+                duration=240,
+                source="YouTube",
+                source_page=f"https://example.com/option-{index}",
+                license_name="License not verified",
+                license_url="",
+            )
+            for index in range(20)
+        ]
+
+        class DurationLibrary:
+            def is_valid_track(self, path, track):
+                return True
+
+            def get_track_duration(self, path):
+                return 240
+
+        def download(url, temp_folder, ffmpeg_path, logger):
+            path = os.path.join(temp_folder, "downloaded.mp3")
+            with open(path, "wb") as audio:
+                audio.write(url.encode("utf-8"))
+            return [path]
+
+        service = MusicDownloadService(DurationLibrary())
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            service,
+            "_search",
+            return_value=(candidates, ""),
+        ), patch.object(service, "_download", side_effect=download):
+            added, _ = service._download_additional_options(
+                tracks,
+                folder,
+                "ffmpeg",
+                SimpleNamespace(),
+                [],
+                set(),
+                set(),
+                6 * 240,
+                None,
+            )
+            audio_files = [
+                name for name in os.listdir(folder) if name.endswith(".mp3")
+            ]
+
+        self.assertEqual(added, 1)
+        self.assertEqual(len(audio_files), 1)
+        self.assertLessEqual(6 * 240 + added * 240, 1800)
+
+    def test_additional_options_skip_duplicate_title_and_sha256(self):
+        track = SESSIONS["game1"]["tracks"][0]
+        duplicate_title = MusicCandidate(
+            title="Energetic Quiz Show Existing",
+            url="https://example.com/title-duplicate",
+            duration=180,
+            source="YouTube",
+            source_page="https://example.com/title-duplicate",
+            license_name="License not verified",
+            license_url="",
+        )
+        duplicate_content = MusicCandidate(
+            title="Energetic Quiz Show Same Audio",
+            url="https://example.com/content-duplicate",
+            duration=180,
+            source="YouTube",
+            source_page="https://example.com/content-duplicate",
+            license_name="License not verified",
+            license_url="",
+        )
+        unique = MusicCandidate(
+            title="Energetic Quiz Show Unique",
+            url="https://example.com/unique",
+            duration=180,
+            source="YouTube",
+            source_page="https://example.com/unique",
+            license_name="License not verified",
+            license_url="",
+        )
+
+        class DurationLibrary:
+            def get_track_duration(self, path):
+                return 180
+
+        def download(url, temp_folder, ffmpeg_path, logger):
+            path = os.path.join(temp_folder, "downloaded.mp3")
+            content = b"existing-audio" if "content-duplicate" in url else url.encode("utf-8")
+            with open(path, "wb") as audio:
+                audio.write(content)
+            return [path]
+
+        service = MusicDownloadService(DurationLibrary())
+        with tempfile.TemporaryDirectory() as folder:
+            existing = os.path.join(folder, "01_auto_Energetic Quiz Show Existing.mp3")
+            with open(existing, "wb") as audio:
+                audio.write(b"existing-audio")
+            with patch.object(
+                service,
+                "_search",
+                return_value=([duplicate_title, duplicate_content, unique], ""),
+            ), patch.object(service, "_download", side_effect=download):
+                added, _ = service._download_additional_options(
+                    [track],
+                    folder,
+                    "ffmpeg",
+                    SimpleNamespace(),
+                    [],
+                    {"energetic quiz show existing"},
+                    {_file_digest(existing)},
+                    1620,
+                    None,
+                )
+            audio_files = sorted(
+                name for name in os.listdir(folder) if name.endswith(".mp3")
+            )
+
+        self.assertEqual(added, 1)
+        self.assertEqual(len(audio_files), 2)
+        self.assertTrue(any("Unique" in name for name in audio_files))
+
+    def test_second_download_is_idempotent_when_no_new_candidate_exists(self):
+        track = SESSIONS["game1"]["tracks"][0]
+        candidate = MusicCandidate(
+            title="Energetic Quiz Show Existing",
+            url="https://example.com/existing",
+            duration=180,
+            source="YouTube",
+            source_page="https://example.com/existing",
+            license_name="License not verified",
+            license_url="",
+        )
+
+        class DurationLibrary:
+            def get_track_duration(self, path):
+                return 180
+
+        service = MusicDownloadService(DurationLibrary())
+        with tempfile.TemporaryDirectory() as folder:
+            existing = os.path.join(folder, "01_auto_Energetic Quiz Show Existing.mp3")
+            with open(existing, "wb") as audio:
+                audio.write(b"existing")
+            before = sorted(os.listdir(folder))
+            with patch.object(service, "_search", return_value=([candidate], "")), patch.object(
+                service,
+                "_download",
+            ) as download:
+                added, _ = service._download_additional_options(
+                    [track],
+                    folder,
+                    "ffmpeg",
+                    SimpleNamespace(),
+                    [],
+                    {"energetic quiz show existing"},
+                    {_file_digest(existing)},
+                    1620,
+                    None,
+                )
+            after = sorted(os.listdir(folder))
+
+        self.assertEqual(added, 0)
+        self.assertEqual(after, before)
+        download.assert_not_called()
+    def test_skips_duplicate_candidate_title_and_downloads_next_track(self):
+        track = {
+            "title": "Award Ceremony",
+            "dur": "3-5 phút",
+            "min_dur": 180,
+            "max_dur": 300,
+            "fallback_max_dur": 300,
+            "exclude_terms": [],
+            "relevance_terms": ["award"],
+            "query": "award music",
+        }
+        duplicate = MusicCandidate(
+            title="Award Fanfare",
+            url="https://example.com/duplicate",
+            duration=240,
+            source="YouTube",
+            source_page="https://example.com/duplicate",
+            license_name="License not verified",
+            license_url="",
+        )
+        replacement = MusicCandidate(
+            title="Award Orchestra",
+            url="https://example.com/replacement",
+            duration=240,
+            source="YouTube",
+            source_page="https://example.com/replacement",
+            license_name="License not verified",
+            license_url="",
+        )
+
+        def download(url, temp_folder, ffmpeg_path, logger):
+            path = os.path.join(temp_folder, "downloaded.mp3")
+            with open(path, "wb") as audio_file:
+                audio_file.write(url.encode("utf-8"))
+            return [path]
+
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, "01_auto_Award Fanfare.mp3"), "wb") as audio_file:
+                audio_file.write(b"existing")
+            service = MusicDownloadService(DownloadedTrackLibrary())
+            service.track_validator.get_track_duration = lambda path: 240
+            with patch.object(service, "_search", return_value=([duplicate, replacement], "")), patch.object(
+                service, "_download", side_effect=download
+            ):
+                result = service.download_session({"tracks": [track]}, folder, "ffmpeg")
+
+            filenames = os.listdir(folder)
+
+        self.assertEqual(result.successful_tracks, 1)
+        self.assertEqual(result.failed_tracks, [])
+        self.assertTrue(any("Award Orchestra" in filename for filename in filenames))
+        self.assertEqual(sum("Award Fanfare" in filename for filename in filenames), 1)
+
+    def test_removes_duplicate_auto_files_but_preserves_manual_files(self):
+        from services.music_download_service import _remove_auto_duplicates
+
+        with tempfile.TemporaryDirectory() as folder:
+            first = os.path.join(folder, "01_auto_Award Fanfare.mp3")
+            duplicate = os.path.join(folder, "02_auto_Award Fanfare [updated-123].mp3")
+            manual = os.path.join(folder, "03_manual_Award Fanfare.mp3")
+            for path in (first, duplicate, manual):
+                with open(path, "wb") as audio_file:
+                    audio_file.write(b"same audio")
+
+            _remove_auto_duplicates(folder)
+
+            self.assertTrue(os.path.isfile(first))
+            self.assertFalse(os.path.exists(duplicate))
+            self.assertTrue(os.path.isfile(manual))
+
     def test_keeps_user_placed_unnumbered_music_without_searching(self):
         track = {
             "title": "Award Ceremony",
@@ -166,21 +489,21 @@ class MusicDownloadServiceTests(unittest.TestCase):
         self.assertEqual(
             search_calls,
             [
-                (180, 300, 5, "track query 3-5 minutes"),
+                (180, 300, 5, "track query"),
                 (
                     180,
                     300,
                     5,
-                    "Longer track background music no copyright 3-5 minutes",
+                    "Longer track background music no copyright",
                 ),
-                (301, 330, 10, "track query 5-5.5 minutes"),
+                (301, 330, 10, "track query"),
                 (
                     301,
                     330,
                     10,
-                    "Longer track background music no copyright 5-5.5 minutes",
+                    "Longer track background music no copyright",
                 ),
-                (331, 360, 10, "track query 5.5-6 minutes"),
+                (331, 360, 10, "track query"),
             ],
         )
         expansion_events = [
@@ -354,7 +677,7 @@ class MusicDownloadServiceTests(unittest.TestCase):
             ), patch("services.music_download_service.time.sleep"):
                 result = service.download_session({"tracks": tracks}, folder, "ffmpeg")
 
-        self.assertEqual(search_durations, [270, 270])
+        self.assertEqual(search_durations, [])
         self.assertEqual(result.successful_tracks, 5)
         self.assertEqual(result.failed_tracks, [tracks[5]["title"]])
 

@@ -40,11 +40,10 @@ class VideoImportTests(unittest.TestCase):
         window.video_library = None
         window.current_video_index = None
         window.video_listbox = FakeListbox()
-        window.video_controller = SimpleNamespace(
+        window.projector_renderer = SimpleNamespace(
             is_playing=False,
             is_paused=False,
         )
-        window._video_starting = False
 
         with tempfile.TemporaryDirectory() as source_folder:
             with tempfile.TemporaryDirectory() as video_folder:

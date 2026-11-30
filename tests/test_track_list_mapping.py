@@ -66,6 +66,35 @@ class TrackListMappingTests(unittest.TestCase):
         self.assertEqual(self.window.current_track_idx, 1)
         self.assertEqual(self.window.track_listbox.curselection(), ())
 
+    def test_next_previous_wrap_across_extended_playlist(self):
+        self.window.local_files = {
+            "game1": [
+                "01_auto_Quiz Alpha.mp3",
+                "01_auto_Quiz Beta.mp3",
+                "02_auto_Game Show Gamma.mp3",
+                "03_auto_Electronic Delta.mp3",
+                "04_auto_Competition Epsilon.mp3",
+                "05_auto_Synth Zeta.mp3",
+                "06_auto_Quiz Finale Eta.mp3",
+                "06_auto_Quiz Finale Theta.mp3",
+            ]
+        }
+        self.window.visible_track_indices = list(range(8))
+        self.window.current_track_idx = 6
+        self.window.track_listbox = FakeListbox((6,))
+
+        self.window.next_track()
+        self.assertEqual(self.window.current_track_idx, 7)
+        self.assertEqual(self.window.track_listbox.curselection(), (7,))
+
+        self.window.next_track()
+        self.assertEqual(self.window.current_track_idx, 0)
+        self.assertEqual(self.window.track_listbox.curselection(), (0,))
+
+        self.window.prev_track()
+        self.assertEqual(self.window.current_track_idx, 7)
+        self.assertEqual(self.window.track_listbox.curselection(), (7,))
+
     def test_replace_action_imports_file_for_the_selected_session_slot(self):
         calls = []
         self.window.music_library = SimpleNamespace(
