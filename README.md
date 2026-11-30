@@ -56,8 +56,8 @@ EXE trên máy Windows sạch trước khi gửi cho khách hàng.
 - `hooks/hook-yt_dlp.py`: chỉ đóng gói các thành phần yt-dlp và tài nguyên EJS cần thiết.
 - `tests/`: unit tests và smoke tests chạy độc lập khỏi app core.
 
-Runtime VLC 3.0.24 Windows x64 chính thức được lưu tại
-`vendor/vlc/vlc-3.0.24` và đóng gói cùng `libvlc.dll`, `libvlccore.dll`, thư mục
+Runtime VLC 3.0.21 Windows x64 chính thức được lưu tại
+`vendor/vlc/vlc-3.0.21` và đóng gói cùng `libvlc.dll`, `libvlccore.dll`, thư mục
 `plugins` và `COPYING.txt`; máy đích không cần cài VLC riêng. `python-vlc` được
 pin ở phiên bản 3.0.21203. FFmpeg vẫn được đóng gói cho tải/chuyển đổi nhạc và
 tạo media smoke-test, không còn dùng để đưa video RGB qua Python. Việc phân phối
