@@ -4,6 +4,29 @@ from ctypes import wintypes
 from typing import Optional, Tuple
 
 
+def enable_per_monitor_dpi_awareness() -> None:
+    """Use physical pixels consistently across monitors with different scaling."""
+    if os.name != "nt":
+        return
+
+    user32 = ctypes.windll.user32
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        return
+    except (AttributeError, OSError):
+        pass
+
+    try:
+        # Fallback for older Windows versions.
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except (AttributeError, OSError):
+        try:
+            user32.SetProcessDPIAware()
+        except (AttributeError, OSError):
+            pass
+
+
 def get_secondary_display_geometry() -> Optional[Tuple[int, int, int, int]]:
     if os.name != "nt":
         return None
@@ -32,20 +55,23 @@ def get_secondary_display_geometry() -> Optional[Tuple[int, int, int, int]]:
         ctypes.POINTER(Rect),
         wintypes.LPARAM,
     )
-    monitors = []
+    extended_display = None
 
     def collect_monitor(handle, device_context, rect, data):
+        nonlocal extended_display
         info = MonitorInfo()
         info.cbSize = ctypes.sizeof(info)
-        if user32.GetMonitorInfoW(handle, ctypes.byref(info)) and not info.dwFlags & 1:
+        if (
+            user32.GetMonitorInfoW(handle, ctypes.byref(info))
+            and not info.dwFlags & 1
+            and extended_display is None
+        ):
             bounds = info.rcMonitor
-            monitors.append(
-                (
-                    bounds.left,
-                    bounds.top,
-                    bounds.right - bounds.left,
-                    bounds.bottom - bounds.top,
-                )
+            extended_display = (
+                bounds.left,
+                bounds.top,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
             )
         return True
 
@@ -62,6 +88,44 @@ def get_secondary_display_geometry() -> Optional[Tuple[int, int, int, int]]:
         wintypes.LPARAM,
     ]
     user32.EnumDisplayMonitors.restype = wintypes.BOOL
-    if not user32.EnumDisplayMonitors(None, None, callback, 0) or not monitors:
+    if not user32.EnumDisplayMonitors(None, None, callback, 0):
         return None
-    return monitors[0]
+    return extended_display
+
+
+def place_window_on_display(window, bounds: Tuple[int, int, int, int]) -> None:
+    """Cover one display using its physical desktop bounds."""
+    x, y, width, height = bounds
+    window.update_idletasks()
+    user32 = ctypes.windll.user32
+
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+
+    native_window = user32.GetAncestor(
+        wintypes.HWND(window.winfo_id()),
+        2,
+    )
+    if not native_window:
+        raise ctypes.WinError()
+
+    if not user32.SetWindowPos(
+        native_window,
+        wintypes.HWND(-1),
+        x,
+        y,
+        width,
+        height,
+        0x0040,
+    ):
+        raise ctypes.WinError()

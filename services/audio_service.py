@@ -1,7 +1,9 @@
-import ctypes
+"""Streaming audio playback through the shared libVLC runtime."""
+
 import os
-from ctypes import wintypes
-from typing import Protocol
+from typing import Optional, Protocol
+
+from services.vlc_runtime import VlcRuntime, shared_vlc_runtime
 
 
 class AudioPlayer(Protocol):
@@ -20,86 +22,108 @@ class AudioPlayer(Protocol):
 
     def set_volume(self, value: float) -> None: ...
 
-    def get_mode(self): ...
+    def get_mode(self) -> Optional[str]: ...
+
+    def close(self) -> None: ...
 
 
-class MciAudioService:
-    def __init__(self, alias="yepmusic"):
+class VlcAudioService:
+    """AudioPlayer that streams media instead of decoding it fully into RAM."""
+
+    def __init__(self, runtime: Optional[VlcRuntime] = None):
         self.volume = 0.5
-        self._alias = alias
-        self._open = False
+        self.backend = "none"
+        self._runtime = runtime or shared_vlc_runtime()
+        self._player = None
+        self._media = None
+        self._closed = False
+        self._initialization_error: Optional[Exception] = None
         try:
-            self._winmm = ctypes.windll.winmm
-            self._mci_send = self._winmm.mciSendStringW
-            self._mci_send.argtypes = [
-                wintypes.LPCWSTR,
-                wintypes.LPWSTR,
-                wintypes.UINT,
-                wintypes.HWND,
-            ]
-            self._mci_send.restype = wintypes.UINT
-            self._mci_get_error = self._winmm.mciGetErrorStringW
-            self._mci_get_error.argtypes = [wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
-            self._mci_get_error.restype = wintypes.BOOL
-            self.backend = "mci"
-        except Exception:
-            self.backend = "none"
+            self._player = self._runtime.create_player()
+            self._player.audio_set_volume(50)
+            self.backend = "libvlc"
+        except Exception as error:
+            self._initialization_error = error
 
     @property
     def available(self) -> bool:
-        return self.backend != "none"
+        return self.backend == "libvlc" and not self._closed
 
-    def _send(self, command: str) -> str:
-        buffer = ctypes.create_unicode_buffer(256)
-        error_code = self._mci_send(command, buffer, len(buffer), None)
-        if error_code:
-            error = ctypes.create_unicode_buffer(256)
-            self._mci_get_error(error_code, error, len(error))
-            # In ra terminal để debug
-            print(f"[MCI ERROR {error_code}] {error.value} | CMD: {command}")
-            raise RuntimeError(error.value or f"MCI error {error_code}: {command}")
-        return buffer.value
+    def _require_available(self) -> None:
+        if self.available:
+            return
+        detail = (
+            f": {self._initialization_error}"
+            if self._initialization_error
+            else ""
+        )
+        raise RuntimeError(f"Thiết bị âm thanh libVLC không khả dụng{detail}")
 
     def load(self, path: str) -> None:
-        if not self.available:
-            raise RuntimeError("Windows MCI audio is unavailable")
-        if not os.path.isfile(path):
+        self._require_available()
+        absolute_path = os.path.abspath(path)
+        if not os.path.isfile(absolute_path):
             raise FileNotFoundError(path)
-        if self._open:
-            self.stop()
-        self._send(f'open "{os.path.abspath(path)}" type mpegvideo alias {self._alias}')
-        self._open = True
-        self.set_volume(self.volume)
+        self.stop()
+        try:
+            self._media = self._runtime.create_media(absolute_path)
+            self._player.set_media(self._media)
+        except Exception as error:
+            self._release_media()
+            raise RuntimeError(
+                f"Không thể mở file âm thanh '{absolute_path}': {error}"
+            ) from error
 
     def play(self) -> None:
-        if self.backend == "mci":
-            self._send(f"play {self._alias}")
+        self._require_available()
+        if self._media is None:
+            raise RuntimeError("Chưa tải file âm thanh")
+        if self._player.play() == -1:
+            raise RuntimeError("libVLC không thể bắt đầu phát âm thanh")
 
     def pause(self) -> None:
-        if self.backend == "mci":
-            self._send(f"pause {self._alias}")
+        if self.available and self.get_mode() == "playing":
+            self._player.set_pause(1)
 
     def unpause(self) -> None:
-        if self.backend == "mci":
-            self._send(f"resume {self._alias}")
+        if self.available and self.get_mode() == "paused":
+            self._player.set_pause(0)
 
     def stop(self) -> None:
-        if self.backend == "mci" and self._open:
-            try:
-                self._send(f"stop {self._alias}")
-            finally:
-                try:
-                    self._send(f"close {self._alias}")
-                finally:
-                    self._open = False
+        if self._player is not None:
+            self._player.stop()
+            self._player.set_media(None)
+        self._release_media()
 
     def set_volume(self, value: float) -> None:
         self.volume = max(0.0, min(1.0, float(value)))
-        if self.backend == "mci" and self._open:
-            self._send(f"setaudio {self._alias} volume to {int(self.volume * 1000)}")
+        if self._player is not None:
+            self._player.audio_set_volume(round(self.volume * 100))
 
-    def get_mode(self):
-        if not self.available or not self._open:
+    def get_mode(self) -> Optional[str]:
+        if not self.available:
             return None
-        return self._send(f"status {self._alias} mode").strip().lower()
+        state = self._player.get_state()
+        vlc = self._runtime.vlc
+        if state == vlc.State.Paused:
+            return "paused"
+        if state in (vlc.State.Opening, vlc.State.Buffering, vlc.State.Playing):
+            return "playing"
+        return "stopped"
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self.stop()
+        self._closed = True
+        if self._player is not None:
+            self._player.release()
+            self._player = None
+        self.backend = "none"
+
+    def _release_media(self) -> None:
+        media = self._media
+        self._media = None
+        if media is not None:
+            media.release()
 

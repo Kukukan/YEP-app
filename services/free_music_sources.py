@@ -19,6 +19,8 @@ from domain import (
 
 
 _USER_AGENT = "YEP-Music-Controller/1.0"
+_NETWORK_TIMEOUT_SECONDS = 5
+_ARCHIVE_RESULT_LIMIT = 8
 _AUDIO_EXTENSIONS = {
     ".mp3", ".wav", ".ogg", ".oga", ".flac", ".m4a", ".aiff", ".opus",
 }
@@ -59,6 +61,7 @@ class FreeMusicSourceSearcher:
         query: str,
         track: Track,
         errors: List[str],
+        on_progress=None,
     ) -> List[MusicCandidate]:
         terms = _source_search_terms(query, track)
         if not terms:
@@ -80,10 +83,12 @@ class FreeMusicSourceSearcher:
             sources_to_check.insert(0, ("Jamendo", self._jamendo.search))
 
         for source_name, search in sources_to_check:
+            if on_progress:
+                on_progress(f"Đang tìm trên {source_name}: {' '.join(terms)}...")
             try:
                 candidates.extend(search(terms, track, errors))
             except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
-                errors.append(f"{source_name}: {str(error)[:250]}")
+                errors.append(f"{source_name} search: {str(error)[:250]}")
 
         self._cache[cache_key] = candidates
         return candidates
@@ -156,7 +161,7 @@ class FreeMusicSourceSearcher:
         params = {
             "q": f"mediatype:audio AND title:({title_terms})",
             "fl[]": ["identifier", "title", "licenseurl", "collection"],
-            "rows": "20",
+            "rows": str(_ARCHIVE_RESULT_LIMIT),
             "page": "1",
             "output": "json",
         }
@@ -178,7 +183,9 @@ class FreeMusicSourceSearcher:
             try:
                 item = _fetch_json(item_url)
             except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
-                errors.append(f"Internet Archive item {identifier}: {str(error)[:200]}")
+                errors.append(
+                    f"Internet Archive metadata {identifier}: {str(error)[:200]}"
+                )
                 continue
             metadata = item.get("metadata", {})
             license_info = _archive_license(metadata)
@@ -218,9 +225,9 @@ class FreeMusicSourceSearcher:
         return candidates
 
 
-def _fetch_json(url: str) -> dict:
+def _fetch_json(url: str, timeout: int = _NETWORK_TIMEOUT_SECONDS) -> dict:
     request = Request(url, headers={"User-Agent": _USER_AGENT})
-    with urlopen(request, timeout=12) as response:
+    with urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
 
 

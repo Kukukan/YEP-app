@@ -1,4 +1,3 @@
-import io
 import os
 import tempfile
 import unittest
@@ -11,12 +10,6 @@ from domain import (
     should_advance_track,
 )
 from services.music_library import map_session_files
-from services.video_service import (
-    VIDEO_FRAME_SIZE,
-    VIDEO_HEIGHT,
-    VIDEO_WIDTH,
-    read_video_frame,
-)
 
 
 class SelectVideoDurationTests(unittest.TestCase):
@@ -235,20 +228,6 @@ class SelectVideoDurationTests(unittest.TestCase):
             ),
             "https://www.youtube.com/watch?v=party012345",
         )
-
-
-class ReadVideoFrameTests(unittest.TestCase):
-    def test_reads_rgb_frame_and_builds_tk_ppm_data(self):
-        frame_data = bytes(VIDEO_FRAME_SIZE)
-
-        self.assertEqual(
-            read_video_frame(io.BytesIO(frame_data)),
-            f"P6\n{VIDEO_WIDTH} {VIDEO_HEIGHT}\n255\n".encode("ascii")
-            + frame_data,
-        )
-
-    def test_discards_incomplete_frame(self):
-        self.assertIsNone(read_video_frame(io.BytesIO(b"\x00" * 100)))
 
 
 class SessionPlaylistTests(unittest.TestCase):

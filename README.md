@@ -20,9 +20,9 @@ PowerShell này, không thay đổi policy lưu trên máy:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
-Quy trình cài dependencies, chạy kiểm thử chọn video ngắn, kiểm tra ffmpeg và
-quyền ghi dữ liệu, đóng gói bằng PyInstaller, rồi kiểm tra runtime, giao diện,
-âm thanh MCI với tên file Unicode, và phát một video mẫu trên file EXE.
+Quy trình cài dependencies, chạy kiểm thử, kiểm tra ffmpeg và quyền ghi dữ liệu,
+đóng gói bằng PyInstaller, rồi kiểm tra runtime, giao diện, âm thanh streaming
+libVLC với tên file Unicode, và giải mã một video mẫu bằng file EXE.
 File phát hành ở
 `dist\YEP-Music-Controller.exe`. Dữ liệu mặc định nằm trong `media` cạnh file
 EXE (khi chạy source thì cạnh `app.py`), không phụ thuộc shortcut mở app từ
@@ -44,19 +44,25 @@ EXE trên máy Windows sạch trước khi gửi cho khách hàng.
 - `domain.py`: cấu hình session, kiểu dữ liệu và quy tắc playlist/thời lượng.
 - `controllers/playback_controller.py`: xử lý lệnh phát/tạm dừng/dừng và thời điểm hết bài.
 - `controllers/download_controller.py`: điều phối các nút tải và chuyển cập nhật về giao diện.
-- `controllers/video_controller.py`: quản lý luồng frame và vòng đời phát video.
-- `services/audio_service.py`: giao tiếp MCI với Windows.
+- `services/audio_service.py`: phát nhạc streaming bằng libVLC, không giải mã
+  toàn bộ MP3 vào RAM.
 - `services/music_library.py`: đọc thời lượng và ánh xạ file nhạc theo session.
 - `services/music_download_service.py`: tìm và tải nhạc qua yt-dlp.
 - `services/video_library.py`: quét, import và sao chép video vào thư viện.
-- `services/video_service.py`: khởi chạy ffmpeg, trích tiếng và đọc frame video.
+- `services/vlc_runtime.py`: phát hiện và khởi tạo một runtime VLC dùng chung.
+- `services/video_renderer.py`: tạo cửa sổ projector borderless và để libVLC
+  render audio/video đồng bộ trực tiếp vào HWND, không chuyển frame RGB qua Python.
 - `services/display_service.py`: phát hiện màn hình phụ trên Windows.
 - `hooks/hook-yt_dlp.py`: chỉ đóng gói các thành phần yt-dlp và tài nguyên EJS cần thiết.
 - `tests/`: unit tests và smoke tests chạy độc lập khỏi app core.
 
-Để giảm kích thước EXE, yt-dlp chỉ đóng gói extractor YouTube/Generic và không
-kèm các tích hợp tùy chọn không được app sử dụng. FFmpeg vẫn được đóng gói để
-phát video và chuyển đổi âm thanh không phụ thuộc cài đặt bên ngoài.
+Runtime VLC 3.0.24 Windows x64 chính thức được lưu tại
+`vendor/vlc/vlc-3.0.24` và đóng gói cùng `libvlc.dll`, `libvlccore.dll`, thư mục
+`plugins` và `COPYING.txt`; máy đích không cần cài VLC riêng. `python-vlc` được
+pin ở phiên bản 3.0.21203. FFmpeg vẫn được đóng gói cho tải/chuyển đổi nhạc và
+tạo media smoke-test, không còn dùng để đưa video RGB qua Python. Việc phân phối
+VLC phải tuân thủ giấy phép trong `COPYING.txt` và các nghĩa vụ cung cấp source
+tương ứng của VideoLAN/các thư viện đi kèm.
 
 ## 6 Session - CHỈ NHẠC NỀN
 1. **KHAI MẠC - Leader phát biểu** (30%) - Piano nhẹ, không lời
@@ -133,9 +139,10 @@ Trong app này chỉ cần:
   `media/videos` và đưa vào danh sách, không tự phát. App cũng tự quét video đã
   có sẵn trong thư mục này và các thư mục con, với định dạng
   `MP4/MOV/MKV/AVI/M4V/WEBM/WMV/MPEG/MPG`.
-- Chọn video trong danh sách rồi bấm `▶ Phát Video`. Nếu máy chiếu/màn hình
-  thứ hai được Windows nhận diện, hình chạy toàn màn hình trên đó, còn app điều
-  khiển vẫn ở màn laptop. Nếu không có màn hình thứ hai, video chạy trong app.
+- Chọn video trong danh sách rồi bấm `▶ Phát Video`. Máy chiếu/màn hình thứ hai
+  phải được Windows đặt ở chế độ Extend; video chạy borderless đúng physical
+  bounds trên màn hình đó, giữ tỉ lệ hình và nền đen, còn app điều khiển vẫn ở
+  màn laptop. Live preview trong app được tắt để không làm giảm FPS projector.
 - Tiếng video phát qua đầu ra âm thanh mặc định Windows. Hãy đặt loa kéo làm
   thiết bị phát mặc định trong Windows trước khi chạy video; thanh âm lượng
   trong app điều chỉnh tiếng video.

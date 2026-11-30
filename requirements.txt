@@ -1,5 +1,7 @@
 yt-dlp>=2025.11.12
 yt-dlp-ejs>=0.8.0
 certifi>=2024.2.2
+truststore>=0.10.5
 imageio-ffmpeg>=0.4.8
 mutagen>=1.46
+python-vlc==3.0.21203

@@ -14,6 +14,8 @@ from domain import (
     session_duration_seconds,
 )
 
+_DURATION_NOT_READ = object()
+
 
 class MusicLibraryPort(Protocol):
     def scan(
@@ -40,13 +42,24 @@ class MusicLibraryPort(Protocol):
 def get_audio_duration(path: str) -> Optional[float]:
     try:
         audio = MutagenFile(path)
-        duration = audio.info.length if audio and audio.info else None
+        # Mutagen file objects are falsey when they contain no metadata tags.
+        # yt-dlp output intentionally strips metadata, so checking `if audio`
+        # discarded valid MP3 files even though MPEGInfo held the duration.
+        duration = (
+            audio.info.length
+            if audio is not None and audio.info is not None
+            else None
+        )
         return float(duration) if duration is not None else None
     except (OSError, MutagenError, AttributeError, TypeError, ValueError):
         return None
 
 
-def is_suitable_track_file(path: str, track: Track) -> bool:
+def is_suitable_track_file(
+    path: str,
+    track: Track,
+    duration=_DURATION_NOT_READ,
+) -> bool:
     title = os.path.splitext(os.path.basename(path))[0]
     if is_manual_override_file(path):
         title_valid = True
@@ -54,8 +67,10 @@ def is_suitable_track_file(path: str, track: Track) -> bool:
         title_valid = not is_track_title_excluded(title, track)
     else:
         title_valid = is_track_title_valid(title, track)
+    if duration is _DURATION_NOT_READ:
+        duration = get_audio_duration(path)
     return title_valid and is_track_duration_valid(
-        get_audio_duration(path),
+        duration,
         track,
         track.get("fallback_max_dur", track["max_dur"]),
     )
@@ -95,15 +110,43 @@ def is_manual_placed_file(path: str) -> bool:
     )
 
 
+def _session_audio_paths(folder: str) -> List[str]:
+    paths = []
+    for filename in sorted(os.listdir(folder), key=str.casefold):
+        if filename.lower().endswith((".mp3", ".wav")):
+            paths.append(os.path.join(folder, filename))
+    return paths
+
+
+def _newest_suitable_path(
+    candidates: List[str],
+    track: Track,
+) -> Optional[str]:
+    suitable = [
+        path for path in candidates if is_suitable_track_file(path, track)
+    ]
+    if not suitable:
+        return None
+
+    manual_overrides = [
+        path for path in suitable if is_manual_override_file(path)
+    ]
+    if manual_overrides:
+        return max(manual_overrides, key=os.path.getmtime)
+
+    manually_placed = [
+        path for path in suitable if is_manual_placed_file(path)
+    ]
+    return max(manually_placed or suitable, key=os.path.getmtime)
+
+
 def map_session_files(folder: str, tracks: List[Track]) -> List[Optional[str]]:
     slots: List[Optional[str]] = [None] * len(tracks)
     numbered = [[] for _ in tracks]
     unnumbered = []
 
-    for filename in sorted(os.listdir(folder), key=str.casefold):
-        if not filename.lower().endswith((".mp3", ".wav")):
-            continue
-        path = os.path.join(folder, filename)
+    for path in _session_audio_paths(folder):
+        filename = os.path.basename(path)
         prefix, separator, _ = filename.partition("_")
         if separator and prefix.isdigit():
             index = int(prefix) - 1
@@ -113,32 +156,7 @@ def map_session_files(folder: str, tracks: List[Track]) -> List[Optional[str]]:
             unnumbered.append(path)
 
     for index, candidates in enumerate(numbered):
-        if candidates:
-            manual_overrides = [
-                path
-                for path in candidates
-                if is_manual_override_file(path)
-                and is_suitable_track_file(path, tracks[index])
-            ]
-            if manual_overrides:
-                slots[index] = max(manual_overrides, key=os.path.getmtime)
-                continue
-            manually_placed = [
-                path
-                for path in candidates
-                if is_manual_placed_file(path)
-                and is_suitable_track_file(path, tracks[index])
-            ]
-            if manually_placed:
-                slots[index] = max(manually_placed, key=os.path.getmtime)
-                continue
-            valid = [
-                path
-                for path in candidates
-                if is_suitable_track_file(path, tracks[index])
-            ]
-            if valid:
-                slots[index] = max(valid, key=os.path.getmtime)
+        slots[index] = _newest_suitable_path(candidates, tracks[index])
 
     for path in unnumbered:
         for index, track in enumerate(tracks):
@@ -146,6 +164,44 @@ def map_session_files(folder: str, tracks: List[Track]) -> List[Optional[str]]:
                 slots[index] = path
                 break
     return slots
+
+
+def get_file_track_index(
+    path: str,
+    tracks: List[Track],
+    duration=_DURATION_NOT_READ,
+) -> Optional[int]:
+    """Return the configured track slot represented by a playlist file."""
+    filename = os.path.basename(path)
+    prefix, separator, _ = filename.partition("_")
+    if separator and prefix.isdigit():
+        index = int(prefix) - 1
+        if 0 <= index < len(tracks):
+            return index
+        return None
+    for index, track in enumerate(tracks):
+        if is_suitable_track_file(path, track, duration):
+            return index
+    return None
+
+
+def map_session_playlist(
+    folder: str,
+    tracks: List[Track],
+    durations_by_path: Optional[Dict[str, Optional[float]]] = None,
+) -> List[str]:
+    """Map every valid session file instead of collapsing each slot to one file."""
+    playlist = []
+    for path in _session_audio_paths(folder):
+        duration = get_audio_duration(path)
+        track_index = get_file_track_index(path, tracks, duration)
+        if track_index is None:
+            continue
+        if is_suitable_track_file(path, tracks[track_index], duration):
+            playlist.append(path)
+            if durations_by_path is not None:
+                durations_by_path[path] = duration
+    return playlist
 
 
 class MusicLibrary:
@@ -164,10 +220,15 @@ class MusicLibrary:
         for key, session in sessions.items():
             folder = os.path.join(self.music_root, key)
             os.makedirs(folder, exist_ok=True)
-            files = map_session_files(folder, session["tracks"])
+            durations_by_path: Dict[str, Optional[float]] = {}
+            files = map_session_playlist(
+                folder,
+                session["tracks"],
+                durations_by_path,
+            )
             files_by_session[key] = files
             durations_by_session[key] = [
-                get_audio_duration(path) if path else None for path in files
+                durations_by_path[path] for path in files
             ]
         return files_by_session, durations_by_session
 
@@ -197,12 +258,13 @@ class MusicLibrary:
 
         output_folder = os.path.join(self.music_root, session_key)
         os.makedirs(output_folder, exist_ok=True)
-        existing_files = map_session_files(output_folder, tracks)
-        other_duration = session_duration_seconds(
-            get_audio_duration(path) or 0
-            for index, path in enumerate(existing_files)
-            if index != track_index and path
-        )
+        existing_files = map_session_playlist(output_folder, tracks)
+        other_durations = []
+        for path in existing_files:
+            if get_file_track_index(path, tracks) == track_index:
+                continue
+            other_durations.append(get_audio_duration(path) or 0)
+        other_duration = session_duration_seconds(other_durations)
         maximum_duration = min(
             track.get("fallback_max_dur", track["max_dur"]),
             MAX_SESSION_DURATION_SECONDS - other_duration,
