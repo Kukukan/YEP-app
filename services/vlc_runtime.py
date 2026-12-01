@@ -118,6 +118,7 @@ class VlcRuntime:
             self._instance = self._vlc.Instance(
                 "--no-video-title-show",
                 "--avcodec-hw=any",
+                "--aout=mmdevice",
                 "--quiet",
             )
         except Exception as error:

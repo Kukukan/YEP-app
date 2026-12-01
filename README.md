@@ -20,19 +20,19 @@ PowerShell này, không thay đổi policy lưu trên máy:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
-Quy trình cài dependencies, chạy kiểm thử, kiểm tra ffmpeg và quyền ghi dữ liệu,
-đóng gói bằng PyInstaller, rồi kiểm tra runtime, giao diện, âm thanh streaming
-libVLC với tên file Unicode, và giải mã một video mẫu bằng file EXE.
-File phát hành ở
-`dist\YEP-Music-Controller.exe`. Dữ liệu mặc định nằm trong `media` cạnh file
-EXE (khi chạy source thì cạnh `app.py`), không phụ thuộc shortcut mở app từ
-working directory nào. Nếu chưa có media cạnh app nhưng phát hiện thư viện cũ
-trong working directory, app tiếp tục dùng thư viện cũ đó. App tự tạo đầy đủ
-cây thư mục khi khởi chạy, gồm `media\music\<session>` cho sáu session và
-`media\videos`. Người dùng có thể chép nhạc MP3/WAV vào thư mục session tương
-ứng và video vào `media\videos` trước hoặc sau khi mở app; nhạc đặt thủ công
-được nhận theo thư mục session, còn video được quét cả thư mục con. App cần
-quyền ghi ở thư mục chứa EXE.
+Quy trình cài dependencies, chạy kiểm thử, đóng gói bằng PyInstaller, rồi kiểm
+tra runtime, giao diện, âm thanh streaming libVLC với tên file Unicode và giải
+mã video local bằng file EXE. Artifact phát hành duy nhất là
+`dist\YEP-Music-Controller.exe`. Định dạng production ưu tiên MP3/WAV và video
+MP4 H.264/AAC.
+Dữ liệu mặc định nằm trong `media` cạnh file EXE (khi chạy source thì cạnh
+`app.py`), không phụ thuộc shortcut mở app từ working directory nào. Nếu chưa
+có media cạnh app nhưng phát hiện thư viện cũ trong working directory, app tiếp
+tục dùng thư viện cũ đó. App tự tạo đầy đủ cây thư mục khi khởi chạy, gồm
+`media\music\<session>` cho sáu session và `media\videos`. Người dùng có thể
+chép nhạc MP3/WAV vào thư mục session tương ứng và video vào `media\videos`
+trước hoặc sau khi mở app; nhạc đặt thủ công được nhận theo thư mục session,
+còn video được quét cả thư mục con. App cần quyền ghi ở thư mục chứa EXE.
 
 Build nên dùng cùng phiên bản Windows/Python cho từng đợt phát hành; kiểm thử
 EXE trên máy Windows sạch trước khi gửi cho khách hàng.
@@ -43,24 +43,23 @@ EXE trên máy Windows sạch trước khi gửi cho khách hàng.
 - `ui/main_window.py`: dựng giao diện, nhận thao tác và cập nhật trạng thái hiển thị.
 - `domain.py`: cấu hình session, kiểu dữ liệu và quy tắc playlist/thời lượng.
 - `controllers/playback_controller.py`: xử lý lệnh phát/tạm dừng/dừng và thời điểm hết bài.
-- `controllers/download_controller.py`: điều phối các nút tải và chuyển cập nhật về giao diện.
 - `services/audio_service.py`: phát nhạc streaming bằng libVLC, không giải mã
   toàn bộ MP3 vào RAM.
 - `services/music_library.py`: đọc thời lượng và ánh xạ file nhạc theo session.
-- `services/music_download_service.py`: tìm và tải nhạc qua yt-dlp.
 - `services/video_library.py`: quét, import và sao chép video vào thư viện.
 - `services/vlc_runtime.py`: phát hiện và khởi tạo một runtime VLC dùng chung.
 - `services/video_renderer.py`: tạo cửa sổ projector borderless và để libVLC
   render audio/video đồng bộ trực tiếp vào HWND, không chuyển frame RGB qua Python.
 - `services/display_service.py`: phát hiện màn hình phụ trên Windows.
-- `hooks/hook-yt_dlp.py`: chỉ đóng gói các thành phần yt-dlp và tài nguyên EJS cần thiết.
 - `tests/`: unit tests và smoke tests chạy độc lập khỏi app core.
 
-Runtime VLC 3.0.21 Windows x64 chính thức được lưu tại
-`vendor/vlc/vlc-3.0.21` và đóng gói cùng `libvlc.dll`, `libvlccore.dll`, thư mục
-`plugins` và `COPYING.txt`; máy đích không cần cài VLC riêng. `python-vlc` được
-pin ở phiên bản 3.0.21203. FFmpeg vẫn được đóng gói cho tải/chuyển đổi nhạc và
-tạo media smoke-test, không còn dùng để đưa video RGB qua Python. Việc phân phối
+Runtime VLC 3.0.21 Windows x64 được lưu tại `vendor/vlc/vlc-3.0.21`. Build chỉ
+đóng gói `libvlc.dll`, `libvlccore.dll`, `COPYING.txt` và allowlist plugin đã
+được kiểm chứng bằng probe MP3 cùng MP4 H.264/AAC; máy đích không cần cài VLC
+riêng. `python-vlc` được pin ở phiên bản 3.0.21203. Production đóng gói đúng một
+binary FFmpeg từ `imageio-ffmpeg`, không đưa video RGB qua Python. Self-test
+xác minh FFmpeg bằng một conversion WAV sang MP3 trong thư mục tạm và dùng video
+local có sẵn. Việc phân phối
 VLC phải tuân thủ giấy phép trong `COPYING.txt` và các nghĩa vụ cung cấp source
 tương ứng của VideoLAN/các thư viện đi kèm.
 
@@ -128,6 +127,7 @@ Trong app này chỉ cần:
 - File cũ không phù hợp sẽ được ẩn khỏi playlist và không bị xóa; bấm tải lại
   để tìm bài thay thế phù hợp.
 - App hiển thị tên file/thời lượng thực tế và ánh xạ tiền tố `01`-`06` vào đúng thứ tự bài trong thư mục session.
+- Tên bài dài được rút gọn trong nhãn ĐIỀU KHIỂN để giữ bố cục ổn định; tên đầy đủ vẫn có trong Playlist.
 - Playlist trên giao diện chỉ hiện file hợp lệ đã có; bài chưa tải hoặc không đạt thời lượng sẽ không xuất hiện.
 - Bài cũ không đạt thời lượng sẽ được tải lại; file cũ vẫn được giữ và app ưu tiên bản hợp lệ mới.
 - File thay thủ công được ưu tiên cho đúng slot và được giữ nguyên qua các lần tải session.

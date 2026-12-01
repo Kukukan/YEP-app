@@ -18,6 +18,8 @@ _DURATION_NOT_READ = object()
 
 
 class MusicLibraryPort(Protocol):
+    def fingerprint(self) -> Tuple[Tuple[str, int, int], ...]: ...
+
     def scan(
         self,
         sessions: Dict[str, Session],
@@ -25,6 +27,8 @@ class MusicLibraryPort(Protocol):
         Dict[str, List[Optional[str]]],
         Dict[str, List[Optional[float]]],
     ]: ...
+
+    def scan_with_fingerprint(self, sessions): ...
 
     def is_valid_track(self, path: str, track: Track) -> bool: ...
 
@@ -77,30 +81,23 @@ def is_suitable_track_file(
 
 
 def is_manual_override_file(path: str) -> bool:
-    prefix, separator, remainder = os.path.basename(path).partition("_")
-    return bool(
-        separator
-        and prefix.isdigit()
-        and remainder.casefold().startswith("manual_")
-    )
+    return _numbered_file_kind(path) == "manual"
 
 
 def is_auto_download_file(path: str) -> bool:
-    prefix, separator, remainder = os.path.basename(path).partition("_")
-    return bool(
-        separator
-        and prefix.isdigit()
-        and remainder.casefold().startswith("auto_")
-    )
+    return _numbered_file_kind(path) == "auto"
 
 
 def is_relaxed_search_file(path: str) -> bool:
+    return _numbered_file_kind(path) == "relaxed"
+
+
+def _numbered_file_kind(path: str) -> Optional[str]:
     prefix, separator, remainder = os.path.basename(path).partition("_")
-    return bool(
-        separator
-        and prefix.isdigit()
-        and remainder.casefold().startswith("relaxed_")
-    )
+    if not separator or not prefix.isdigit():
+        return None
+    kind, kind_separator, _ = remainder.casefold().partition("_")
+    return kind if kind_separator else None
 
 
 def is_manual_placed_file(path: str) -> bool:
@@ -208,6 +205,31 @@ class MusicLibrary:
     def __init__(self, music_root: str):
         self.music_root = music_root
 
+    def fingerprint(self) -> Tuple[Tuple[str, int, int], ...]:
+        """Return cheap metadata for supported files without reading audio tags."""
+        os.makedirs(self.music_root, exist_ok=True)
+        entries = []
+        for root, directories, filenames in os.walk(self.music_root):
+            directories.sort(key=str.casefold)
+            for filename in sorted(filenames, key=str.casefold):
+                if not filename.casefold().endswith((".mp3", ".wav")):
+                    continue
+                path = os.path.join(root, filename)
+                try:
+                    stat = os.stat(path)
+                except OSError:
+                    continue
+                if not os.path.isfile(path):
+                    continue
+                entries.append(
+                    (
+                        os.path.relpath(path, self.music_root).replace(os.sep, "/"),
+                        stat.st_mtime_ns,
+                        stat.st_size,
+                    )
+                )
+        return tuple(entries)
+
     def scan(
         self,
         sessions: Dict[str, Session],
@@ -231,6 +253,11 @@ class MusicLibrary:
                 durations_by_path[path] for path in files
             ]
         return files_by_session, durations_by_session
+
+    def scan_with_fingerprint(self, sessions):
+        """Scan once, then return the matching bootstrap fingerprint."""
+        files, durations = self.scan(sessions)
+        return files, durations, self.fingerprint()
 
     def is_valid_track(self, path: str, track: Track) -> bool:
         return is_suitable_track_file(path, track)
@@ -258,12 +285,18 @@ class MusicLibrary:
 
         output_folder = os.path.join(self.music_root, session_key)
         os.makedirs(output_folder, exist_ok=True)
-        existing_files = map_session_playlist(output_folder, tracks)
+        durations_by_path: Dict[str, Optional[float]] = {}
+        existing_files = map_session_playlist(
+            output_folder,
+            tracks,
+            durations_by_path,
+        )
         other_durations = []
         for path in existing_files:
-            if get_file_track_index(path, tracks) == track_index:
+            path_duration = durations_by_path[path]
+            if get_file_track_index(path, tracks, path_duration) == track_index:
                 continue
-            other_durations.append(get_audio_duration(path) or 0)
+            other_durations.append(path_duration or 0)
         other_duration = session_duration_seconds(other_durations)
         maximum_duration = min(
             track.get("fallback_max_dur", track["max_dur"]),

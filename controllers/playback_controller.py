@@ -27,12 +27,14 @@ class PlaybackController:
         self.track_started_at = None
         self.track_elapsed_before_pause = 0.0
         self.track_duration = None
+        self._check_generation = 0
 
     @property
     def is_active(self) -> bool:
         return self.is_playing or self.is_paused
 
     def start(self, path: str, volume: float, duration: Optional[float]) -> None:
+        self._check_generation += 1
         try:
             self.audio.load(path)
             self.audio.set_volume(volume)
@@ -50,7 +52,7 @@ class PlaybackController:
         self.track_started_at = time.monotonic()
         self.track_elapsed_before_pause = 0.0
         self.track_duration = duration
-        self._schedule_check()
+        self._schedule_check(self._check_generation)
 
     def pause(self) -> None:
         if not self.is_playing:
@@ -68,9 +70,10 @@ class PlaybackController:
         self.is_paused = False
         self.is_playing = True
         self.track_started_at = time.monotonic()
-        self._schedule_check()
+        self._schedule_check(self._check_generation)
 
     def stop(self) -> None:
+        self._check_generation += 1
         try:
             self.audio.stop()
         finally:
@@ -82,7 +85,9 @@ class PlaybackController:
             elapsed += time.monotonic() - self.track_started_at
         return elapsed
 
-    def check_music_end(self) -> None:
+    def check_music_end(self, generation=None) -> None:
+        if generation is not None and generation != self._check_generation:
+            return
         if not self.is_playing or self.is_paused:
             return
 
@@ -90,7 +95,7 @@ class PlaybackController:
             mode = self.audio.get_mode()
         except Exception as error:
             self.on_error(error)
-            self._schedule_check()
+            self._schedule_check(self._check_generation)
             return
 
         elapsed = self.get_elapsed()
@@ -113,12 +118,13 @@ class PlaybackController:
             self.on_early_stop(mode, elapsed, stop_error)
             return
 
-        self._schedule_check()
+        self._schedule_check(self._check_generation)
 
-    def _schedule_check(self) -> None:
-        self.schedule(1000, self.check_music_end)
+    def _schedule_check(self, generation) -> None:
+        self.schedule(1000, lambda: self.check_music_end(generation))
 
     def _reset(self) -> None:
+        self._check_generation += 1
         self.is_playing = False
         self.is_paused = False
         self.track_started_at = None

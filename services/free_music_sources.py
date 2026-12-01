@@ -13,8 +13,6 @@ from urllib.request import Request, urlopen
 from domain import (
     Track,
     is_track_title_excluded,
-    is_track_title_relevant,
-    normalize_track_text,
 )
 
 

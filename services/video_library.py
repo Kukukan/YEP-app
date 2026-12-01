@@ -1,7 +1,7 @@
 import os
 import shutil
 from dataclasses import dataclass
-from typing import List, Protocol
+from typing import List, Protocol, Tuple
 
 
 VIDEO_EXTENSIONS = (
@@ -30,6 +30,8 @@ class VideoImportResult:
 
 
 class VideoLibraryPort(Protocol):
+    def fingerprint(self) -> Tuple[Tuple[str, int, int], ...]: ...
+
     def list_videos(self) -> List[str]: ...
 
     def import_files(self, paths: List[str]) -> VideoImportResult: ...
@@ -38,6 +40,31 @@ class VideoLibraryPort(Protocol):
 class VideoLibrary:
     def __init__(self, video_root: str):
         self.video_root = video_root
+
+    def fingerprint(self) -> Tuple[Tuple[str, int, int], ...]:
+        """Return deterministic file metadata without opening video content."""
+        os.makedirs(self.video_root, exist_ok=True)
+        entries = []
+        for root, directories, filenames in os.walk(self.video_root):
+            directories.sort(key=str.casefold)
+            for filename in sorted(filenames, key=str.casefold):
+                if not filename.casefold().endswith(VIDEO_EXTENSIONS):
+                    continue
+                path = os.path.join(root, filename)
+                try:
+                    stat = os.stat(path)
+                except OSError:
+                    continue
+                if not os.path.isfile(path):
+                    continue
+                entries.append(
+                    (
+                        os.path.relpath(path, self.video_root).replace(os.sep, "/"),
+                        stat.st_mtime_ns,
+                        stat.st_size,
+                    )
+                )
+        return tuple(entries)
 
     def list_videos(self) -> List[str]:
         os.makedirs(self.video_root, exist_ok=True)

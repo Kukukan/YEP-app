@@ -1,9 +1,9 @@
 import tempfile
 import threading
 import unittest
+from unittest.mock import Mock
 
-from controllers.download_controller import DownloadController
-from services.music_download_service import DownloadResult
+from controllers.download_controller import DownloadController, DownloadResult
 
 
 class FakeDownloader:
@@ -70,7 +70,7 @@ class DownloadControllerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as music_root:
             controller = DownloadController(
-                downloader,
+                lambda: downloader,
                 {"session": session},
                 music_root,
                 lambda: "ffmpeg.exe",
@@ -85,6 +85,47 @@ class DownloadControllerTests(unittest.TestCase):
         self.assertEqual(downloader.sessions[0][2], "ffmpeg.exe")
         self.assertIn(("progress", "working"), view.calls)
         self.assertIn(("downloaded", "session", 1, True), view.calls)
+        self.assertFalse(controller.active)
+
+    def test_lazy_service_is_created_once_for_multiple_downloads(self):
+        downloader = FakeDownloader()
+        provider = Mock(return_value=downloader)
+        view = FakeDownloadView()
+        session = {"name": "Session", "tracks": []}
+
+        with tempfile.TemporaryDirectory() as music_root:
+            controller = DownloadController(
+                provider,
+                {"session": session},
+                music_root,
+                lambda: "ffmpeg.exe",
+                lambda delay, callback: callback(),
+                view,
+            )
+            controller.download_session("session")
+            self.assertTrue(view.finished.wait(2))
+            view.finished.clear()
+            controller.download_session("session")
+            self.assertTrue(view.finished.wait(2))
+
+        provider.assert_called_once_with()
+        self.assertEqual(len(downloader.sessions), 2)
+
+    def test_lazy_service_initialization_error_is_reported_clearly(self):
+        view = FakeDownloadView()
+        controller = DownloadController(
+            Mock(side_effect=RuntimeError("yt-dlp dependency is missing")),
+            {"session": {"name": "Session", "tracks": []}},
+            "music",
+            lambda: "ffmpeg.exe",
+            lambda delay, callback: callback(),
+            view,
+        )
+
+        controller.download_session("session")
+        self.assertTrue(view.finished.wait(2))
+
+        self.assertIn(("failed", "yt-dlp dependency is missing"), view.calls)
         self.assertFalse(controller.active)
 
 if __name__ == "__main__":

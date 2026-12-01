@@ -14,7 +14,7 @@ from services.music_download_service import (
     _MAX_ADDITIONAL_ROUNDS,
     _MAX_TRACK_CANDIDATE_ATTEMPTS,
     _file_digest,
-    _build_duration_search_query,
+    _remove_duration_hints,
 )
 from services.music_library import MusicLibrary, map_session_files
 
@@ -93,7 +93,7 @@ class MusicDownloadServiceTests(unittest.TestCase):
         self.assertEqual(search.call_count, 1)
     def test_search_query_does_not_add_duration_range_terms(self):
         self.assertEqual(
-            _build_duration_search_query("cinematic piano elegant", 150, 300, False),
+            _remove_duration_hints("cinematic piano elegant"),
             "cinematic piano elegant",
         )
 

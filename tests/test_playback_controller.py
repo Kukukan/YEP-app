@@ -88,6 +88,22 @@ class PlaybackControllerTests(unittest.TestCase):
         self.assertEqual(self.early_stops, [])
         self.assertFalse(self.controller.is_active)
 
+    def test_stale_scheduled_check_cannot_finish_replacement_track(self):
+        self.controller.start("first.mp3", 0.4, 180)
+        stale = self.scheduled[-1][1]
+        self.controller.start("second.mp3", 0.4, 180)
+        self.controller.track_started_at = 0
+        self.audio.mode = "stopped"
+
+        with patch(
+            "controllers.playback_controller.time.monotonic",
+            return_value=200,
+        ):
+            stale()
+
+        self.assertEqual(self.finished, [])
+        self.assertTrue(self.controller.is_playing)
+
 
 if __name__ == "__main__":
     unittest.main()

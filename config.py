@@ -5,8 +5,9 @@ import sys
 from typing import Iterable
 
 
-_AUDIO_EXTENSIONS = {".mp3", ".wav"}
-_VIDEO_EXTENSIONS = {
+_MEDIA_EXTENSIONS = {
+    ".mp3",
+    ".wav",
     ".avi",
     ".m4v",
     ".mkv",
@@ -17,12 +18,11 @@ _VIDEO_EXTENSIONS = {
     ".webm",
     ".wmv",
 }
-_MEDIA_EXTENSIONS = _AUDIO_EXTENSIONS | _VIDEO_EXTENSIONS
 
 
 def _contains_media_files(directory: str) -> bool:
     media_directory = os.path.join(directory, "media")
-    for root, _, filenames in os.walk(media_directory):
+    for _, _, filenames in os.walk(media_directory):
         if any(
             os.path.splitext(filename)[1].casefold() in _MEDIA_EXTENSIONS
             for filename in filenames

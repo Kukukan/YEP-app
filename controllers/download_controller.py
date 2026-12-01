@@ -1,9 +1,30 @@
 import os
 import threading
-from typing import Callable, Dict, Optional, Protocol
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Protocol
 
 from domain import Session
-from services.music_download_service import DownloadResult, MusicDownloader
+
+
+@dataclass
+class DownloadResult:
+    successful_tracks: int
+    failed_tracks: List[str]
+    last_error: str
+    errors: List[str]
+
+
+class MusicDownloader(Protocol):
+    @property
+    def available(self) -> bool: ...
+
+    def download_session(
+        self,
+        session: Session,
+        output_folder: str,
+        ffmpeg_path: str,
+        on_track_progress: Optional[Callable[[str], None]] = None,
+    ) -> DownloadResult: ...
 
 
 class DownloadView(Protocol):
@@ -36,14 +57,15 @@ class DownloadView(Protocol):
 class DownloadController:
     def __init__(
         self,
-        service: MusicDownloader,
+        service_provider: Callable[[], MusicDownloader],
         sessions: Dict[str, Session],
         music_root: str,
         ffmpeg_path_provider: Callable[[], Optional[str]],
         schedule: Callable[[int, Callable[[], None]], object],
         view: DownloadView,
     ):
-        self.service = service
+        self.service_provider = service_provider
+        self._service: Optional[MusicDownloader] = None
         self.sessions = sessions
         self.music_root = music_root
         self.ffmpeg_path_provider = ffmpeg_path_provider
@@ -60,22 +82,32 @@ class DownloadController:
     def _start(self, keys) -> None:
         if self.active:
             return
-        if not self.service.available:
-            self.view.show_missing_downloader()
-            return
-
-        ffmpeg_path = self.ffmpeg_path_provider()
-        if not ffmpeg_path:
-            self.view.show_missing_ffmpeg()
-            return
 
         self.active = True
         self.view.on_download_started()
+        self.view.on_download_progress("Đang khởi tạo bộ tải...")
         threading.Thread(
-            target=self._download_sessions,
-            args=(keys, ffmpeg_path),
+            target=self._initialize_and_download,
+            args=(keys,),
             daemon=True,
         ).start()
+
+    def _initialize_and_download(self, keys) -> None:
+        try:
+            if self._service is None:
+                self._service = self.service_provider()
+            if not self._service.available:
+                self.schedule(0, self.view.show_missing_downloader)
+                return
+            ffmpeg_path = self.ffmpeg_path_provider()
+            if not ffmpeg_path:
+                self.schedule(0, self.view.show_missing_ffmpeg)
+                return
+            self._download_sessions(keys, ffmpeg_path)
+        except Exception as error:
+            self.schedule(0, lambda failure=error: self.view.on_download_failed(failure))
+        finally:
+            self.schedule(0, self._finish)
 
     def _download_sessions(self, keys, ffmpeg_path: str) -> None:
         try:
@@ -87,7 +119,7 @@ class DownloadController:
                     lambda message=text: self.view.on_download_progress(message),
                 )
                 output_folder = os.path.join(self.music_root, key)
-                result = self.service.download_session(
+                result = self._service.download_session(
                     session,
                     output_folder,
                     ffmpeg_path,
@@ -108,8 +140,6 @@ class DownloadController:
                 self.schedule(0, self.view.on_all_sessions_downloaded)
         except Exception as error:
             self.schedule(0, lambda failure=error: self.view.on_download_failed(failure))
-        finally:
-            self.schedule(0, self._finish)
 
     def _finish(self) -> None:
         self.active = False

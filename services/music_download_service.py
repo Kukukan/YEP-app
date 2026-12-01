@@ -17,7 +17,6 @@ from domain import (
     is_track_duration_valid,
     is_track_title_excluded,
     is_track_title_relevant,
-    select_video_in_duration_range,
     session_duration_seconds,
     track_relevance_score,
 )
@@ -29,6 +28,7 @@ from services.free_music_sources import (
     FreeMusicSourceSearcher,
     MusicCandidate,
 )
+from controllers.download_controller import DownloadResult
 
 try:
     import yt_dlp
@@ -146,13 +146,6 @@ def _numbered_track_index(path: str, track_count: int) -> Optional[int]:
     return index if 0 <= index < track_count else None
 
 
-def _format_minutes(seconds: int) -> str:
-    minutes = seconds / 60
-    if minutes.is_integer():
-        return str(int(minutes))
-    return f"{minutes:g}"
-
-
 def _format_duration_label(seconds: int) -> str:
     minutes, remainder = divmod(seconds, 60)
     if remainder == 0:
@@ -174,18 +167,11 @@ def _build_search_ranges(
     return ranges
 
 
-def _build_duration_search_query(
-    query: str,
-    minimum_duration: int,
-    maximum_duration: int,
-    is_extension: bool,
-) -> str:
-    lower_limit = minimum_duration - 1 if is_extension else minimum_duration
-    clean_query = _DURATION_HINT.sub("", query).strip()
+def _remove_duration_hints(query: str) -> str:
     # YouTube treats decimal/range duration text as topical search terms.  Live
     # searches such as "2.5-5 minutes" returned unrelated 2.5 content and hid
     # otherwise valid music. Duration is enforced from extractor metadata.
-    return clean_query
+    return _DURATION_HINT.sub("", query).strip()
 
 
 def _candidate_is_relevant(title: str, query: str, track: Track) -> bool:
@@ -202,14 +188,6 @@ def _candidate_is_relevant(title: str, query: str, track: Track) -> bool:
     return bool(query_words) and any(f" {word} " in normalized_title for word in query_words)
 
 
-@dataclass
-class DownloadResult:
-    successful_tracks: int
-    failed_tracks: List[str]
-    last_error: str
-    errors: List[str]
-
-
 @dataclass(frozen=True)
 class AcceptedDownload:
     path: str
@@ -221,18 +199,6 @@ class AcceptedDownload:
 class TrackValidator(Protocol):
     def is_valid_track(self, path: str, track: Track) -> bool: ...
     def get_track_duration(self, path: str) -> Optional[float]: ...
-
-
-class MusicDownloader(Protocol):
-    @property
-    def available(self) -> bool: ...
-    def download_session(
-        self,
-        session: Session,
-        output_folder: str,
-        ffmpeg_path: str,
-        on_track_progress: Optional[Callable[[str], None]] = None,
-    ) -> DownloadResult: ...
 
 
 class _CaptureLogger:
@@ -267,6 +233,31 @@ class MusicDownloadService:
     def _progress(self, message: str) -> None:
         if self._active_progress:
             self._active_progress(message)
+
+    @staticmethod
+    def _candidate_details(candidate):
+        if isinstance(candidate, MusicCandidate):
+            return candidate.url, candidate.title, candidate.source
+        return candidate, "", "nguồn không xác định"
+
+    def _save_accepted_download(
+        self,
+        accepted,
+        candidate,
+        output_folder,
+        track_index,
+        accepted_titles,
+        accepted_digests,
+    ) -> None:
+        self._save_download(
+            accepted,
+            candidate,
+            output_folder,
+            track_index,
+        )
+        accepted_digests.add(accepted.digest)
+        if accepted.identity:
+            accepted_titles.add(accepted.identity)
 
     def _select_download(
         self,
@@ -495,7 +486,6 @@ class MusicDownloadService:
                 counted_existing_paths.add(normalized_path)
 
         for index, track in enumerate(tracks):
-            prefix = f"{index + 1:02d}_"
             if on_track_progress:
                 on_track_progress(f"Đang tìm bài {track['dur']}: {track['title']}...")
 
@@ -543,12 +533,7 @@ class MusicDownloadService:
                     for query in queries:
                         if success or candidate_attempts >= _MAX_TRACK_CANDIDATE_ATTEMPTS:
                             break
-                        search_query = _build_duration_search_query(
-                            query,
-                            minimum_duration,
-                            search_max_duration,
-                            is_extension=range_index > 0,
-                        )
+                        search_query = _remove_duration_hints(query)
 
                         candidates, search_error = self._search(
                             search_query, track, search_max_duration, search_count,
@@ -566,22 +551,18 @@ class MusicDownloadService:
                                     "chuyển sang bài tiếp theo."
                                 )
                                 break
-                            video_url = candidate.url if isinstance(candidate, MusicCandidate) else candidate
+                            video_url, candidate_title, source_name = (
+                                self._candidate_details(candidate)
+                            )
                             if video_url in attempted_urls:
                                 continue
                             attempted_urls.add(video_url)
                             candidate_attempts += 1
-                            candidate_title = candidate.title if isinstance(candidate, MusicCandidate) else ""
                             candidate_identity = _normalized_track_identity(candidate_title) if candidate_title else ""
                             if candidate_identity and candidate_identity in accepted_titles:
                                 track_error = "Bỏ qua bài trùng tiêu đề với playlist hiện tại."
                                 continue
                             try:
-                                source_name = (
-                                    candidate.source
-                                    if isinstance(candidate, MusicCandidate)
-                                    else "nguồn không xác định"
-                                )
                                 self._progress(
                                     f"Đang tải candidate {candidate_attempts}/"
                                     f"{_MAX_TRACK_CANDIDATE_ATTEMPTS} từ {source_name}: "
@@ -599,26 +580,20 @@ class MusicDownloadService:
                                     accepted_digests,
                                 )
                                 if accepted:
-                                    self._save_download(
+                                    self._save_accepted_download(
                                         accepted,
                                         candidate,
                                         output_folder,
                                         index,
+                                        accepted_titles,
+                                        accepted_digests,
                                     )
                                     resolved_durations[index] = accepted.duration
-                                    accepted_digests.add(accepted.digest)
-                                    if accepted.identity:
-                                        accepted_titles.add(accepted.identity)
                                     success = True
                                     successful_tracks += 1
                                 else:
                                     track_error = validation_error
                             except Exception as error:
-                                source_name = (
-                                    candidate.source
-                                    if isinstance(candidate, MusicCandidate)
-                                    else "nguồn không xác định"
-                                )
                                 track_error = (
                                     f"{source_name} download/conversion: {str(error)[:320]}"
                                 )
@@ -725,12 +700,11 @@ class MusicDownloadService:
                     if candidate_attempts >= _MAX_ADDITIONAL_CANDIDATE_ATTEMPTS:
                         last_error = "Đã đạt giới hạn 8 candidate bổ sung."
                         break
-                    url = candidate.url if isinstance(candidate, MusicCandidate) else candidate
+                    url, title, source_name = self._candidate_details(candidate)
                     if url in attempted_urls:
                         continue
                     attempted_urls.add(url)
                     candidate_attempts += 1
-                    title = candidate.title if isinstance(candidate, MusicCandidate) else ""
                     identity = _normalized_track_identity(title) if title else ""
                     if identity and identity in accepted_titles:
                         continue
@@ -740,11 +714,6 @@ class MusicDownloadService:
                         dir=output_folder,
                     )
                     try:
-                        source_name = (
-                            candidate.source
-                            if isinstance(candidate, MusicCandidate)
-                            else "nguồn không xác định"
-                        )
                         if on_track_progress:
                             on_track_progress(
                                 f"Đang tải lựa chọn bổ sung {candidate_attempts}/"
@@ -768,15 +737,14 @@ class MusicDownloadService:
                             last_error = validation_error or last_error
                             continue
 
-                        self._save_download(
+                        self._save_accepted_download(
                             accepted,
                             candidate,
                             output_folder,
                             index,
+                            accepted_titles,
+                            accepted_digests,
                         )
-                        accepted_digests.add(accepted.digest)
-                        if accepted.identity:
-                            accepted_titles.add(accepted.identity)
                         used_duration += accepted.duration
                         added += 1
                         added_this_round = True

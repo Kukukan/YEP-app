@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from domain import SESSIONS
 from ui.main_window import MainWindow
@@ -43,6 +43,7 @@ class TrackListMappingTests(unittest.TestCase):
         self.window.track_listbox = FakeListbox((1,))
         self.window.playback_controller = SimpleNamespace(is_active=False)
         self.window.now_playing = SimpleNamespace(config=lambda **kwargs: None)
+        self.window._updating_track_list = False
 
     def test_selection_and_next_previous_skip_missing_track_slots(self):
         self.window.on_track_select(None)
@@ -65,6 +66,82 @@ class TrackListMappingTests(unittest.TestCase):
 
         self.assertEqual(self.window.current_track_idx, 1)
         self.assertEqual(self.window.track_listbox.curselection(), ())
+
+    def test_programmatic_and_same_track_selection_do_not_stop_or_update(self):
+        self.window._stop_active_music = Mock()
+        self.window.now_playing = SimpleNamespace(config=Mock())
+        self.window.track_listbox.selection = (0,)
+        self.window.current_track_idx = 1
+
+        self.window._updating_track_list = True
+        self.window.on_track_select(None)
+        self.window._updating_track_list = False
+        self.window.on_track_select(None)
+
+        self.window._stop_active_music.assert_not_called()
+        self.window.now_playing.config.assert_not_called()
+
+    def test_control_wraplength_updates_only_when_panel_width_changes(self):
+        self.window.now_playing = SimpleNamespace(config=Mock())
+        self.window.download_label = SimpleNamespace(config=Mock())
+
+        self.window._update_control_wraplengths(SimpleNamespace(width=420))
+        self.window._update_control_wraplengths(SimpleNamespace(width=420))
+
+        self.window.now_playing.config.assert_called_once_with(wraplength=388)
+        self.window.download_label.config.assert_called_once_with(wraplength=388)
+
+        self.window._update_control_wraplengths(SimpleNamespace(width=440))
+
+        self.assertEqual(self.window.now_playing.config.call_count, 2)
+        self.assertEqual(self.window.download_label.config.call_count, 2)
+
+    def test_now_playing_title_is_capped_without_changing_short_titles(self):
+        short_title = "Award Ceremony Fanfare"
+        long_title = "Very long song title " * 20
+
+        self.assertEqual(
+            self.window._format_now_playing_title(short_title),
+            short_title,
+        )
+        displayed_title = self.window._format_now_playing_title(long_title)
+        self.assertEqual(
+            len(displayed_title),
+            self.window.NOW_PLAYING_TITLE_LIMIT,
+        )
+        self.assertTrue(displayed_title.endswith("..."))
+
+    def test_playing_long_title_does_not_send_unbounded_text_to_controls(self):
+        long_title = "Very long song title " * 20
+        self.window.current_track_idx = 0
+        self.window.audio_service = SimpleNamespace(available=True)
+        self.window.local_durations = {"game1": [240]}
+        self.window.music_volume = 60
+        self.window.playback_controller.start = Mock()
+        self.window.now_playing = SimpleNamespace(config=Mock())
+        self.window._set_music_button = Mock()
+        self.window.set_status = Mock()
+        self.window._select_volume_section = Mock()
+
+        with patch.object(self.window, "_is_video_active", return_value=False), patch.object(
+            self.window,
+            "get_current_filepath",
+            return_value="track.mp3",
+        ), patch.object(
+            self.window,
+            "get_track_title",
+            return_value=long_title,
+        ):
+            self.window.play_current()
+
+        self.window.playback_controller.start.assert_called_once_with(
+            "track.mp3",
+            0.6,
+            240,
+        )
+        shown_text = self.window.now_playing.config.call_args.kwargs["text"]
+        self.assertIn("...", shown_text)
+        self.assertLessEqual(len(shown_text.splitlines()[0]), 100)
 
     def test_next_previous_wrap_across_extended_playlist(self):
         self.window.local_files = {
