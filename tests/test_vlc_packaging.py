@@ -3,6 +3,22 @@ from pathlib import Path
 
 
 class VlcPackagingTests(unittest.TestCase):
+    def test_test_helpers_are_excluded_from_the_release_bundle(self):
+        root = Path(__file__).resolve().parents[1]
+        spec = (root / "app.spec").read_text(encoding="utf-8")
+        self.assertIn('"tests"', spec)
+        self.assertNotIn('"tests.runtime_smoke"', spec)
+
+    def test_windows_bundle_excludes_unused_platform_and_documentation_files(self):
+        root = Path(__file__).resolve().parents[1]
+        spec = (root / "app.spec").read_text(encoding="utf-8")
+        imageio_hook = (root / "hooks" / "hook-imageio_ffmpeg.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('"truststore._macos"', spec)
+        self.assertIn('"truststore._openssl"', spec)
+        self.assertIn('excludes=["README.md"]', imageio_hook)
+
     def test_supported_audio_decoders_and_packetizers_are_packaged(self):
         root = Path(__file__).resolve().parents[1]
         spec = (root / "app.spec").read_text(encoding="utf-8")

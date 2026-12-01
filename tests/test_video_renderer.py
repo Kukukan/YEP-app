@@ -38,6 +38,7 @@ class FakePlayer:
         self.hwnd = None
         self.scale = None
         self.volume = None
+        self.calls = []
         self.pause_values = []
         self.stop_count = 0
         self.release_count = 0
@@ -48,6 +49,7 @@ class FakePlayer:
         self.play_result = 0
         self.manager = FakeEventManager()
         self.state = "stopped"
+        self.state_queries = 0
         self.track_count = 2
         self.track = 1
         self.track_descriptions = [(1, "Audio")]
@@ -68,10 +70,12 @@ class FakePlayer:
 
     def audio_set_volume(self, value):
         self.volume = value
+        self.calls.append(("volume", value))
         return self.volume_result
 
     def audio_set_mute(self, value):
         self.muted = value
+        self.calls.append(("mute", value))
         return self.mute_result
 
     def audio_get_mute(self):
@@ -79,6 +83,7 @@ class FakePlayer:
 
     def audio_output_device_set(self, module, device):
         self.output_device_calls.append((module, device))
+        self.calls.append(("device", module, device))
         return self.device_result
 
     def get_time(self):
@@ -98,6 +103,7 @@ class FakePlayer:
     def play(self):
         self.state = "playing"
         self.time = 1
+        self.calls.append(("play",))
         return self.play_result
 
     def set_pause(self, value):
@@ -108,6 +114,7 @@ class FakePlayer:
         self.state = "stopped"
 
     def get_state(self):
+        self.state_queries += 1
         return self.state
 
     def audio_get_track_count(self):
@@ -248,10 +255,13 @@ class VlcProjectorRendererTests(unittest.TestCase):
                 repeat=True,
             )
 
-        self.assertIn(':input-repeat=65535', self.runtime.media[0].options)
+        self.assertEqual(
+            self.runtime.media[0].options,
+            [':file-caching=300', ':input-repeat=65535'],
+        )
         self.assertEqual(
             self.runtime.media[1].options,
-            [':no-audio', ':input-repeat=65535'],
+            [':file-caching=300', ':no-audio', ':input-repeat=65535'],
         )
         self.assertTrue(self.renderer.is_native_repeat_active)
 
@@ -271,6 +281,67 @@ class VlcProjectorRendererTests(unittest.TestCase):
         self.assertEqual(len(self.runtime.players), 1)
         self.assertTrue(self.renderer.is_playing)
         self.assertFalse(self.renderer.is_paused)
+
+    def test_missing_display_renders_audio_video_directly_in_preview_host(self):
+        handle = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+        handle.close()
+        self.addCleanup(
+            lambda: os.path.exists(handle.name) and os.remove(handle.name)
+        )
+        with patch("services.video_renderer.os.name", "nt"), patch(
+            "services.video_renderer.tk.Toplevel"
+        ) as create_window, patch(
+            "services.video_renderer.place_window_on_display"
+        ) as place:
+            self.renderer.start(handle.name, None, preview_hwnd=8181)
+
+        player = self.runtime.players[0]
+        self.assertEqual(len(self.runtime.players), 1)
+        self.assertEqual(player.hwnd, 8181)
+        self.assertEqual(player.volume, 50)
+        self.assertEqual(
+            self.runtime.media[0].options,
+            [":file-caching=300"],
+        )
+        self.assertIsNone(self.renderer._window)
+        self.assertTrue(self.renderer.is_playing)
+        create_window.assert_not_called()
+        place.assert_not_called()
+
+        self.renderer.stop()
+        self.assertEqual(player.release_count, 1)
+
+    def test_start_does_not_block_waiting_for_pending_vlc_state(self):
+        original_create = self.runtime.create_player
+
+        def create_player():
+            player = original_create()
+            original_play = player.play
+
+            def play():
+                result = original_play()
+                player.state = "nothing"
+                return result
+
+            player.play = play
+            return player
+
+        self.runtime.create_player = create_player
+        handle = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+        handle.close()
+        self.addCleanup(
+            lambda: os.path.exists(handle.name) and os.remove(handle.name)
+        )
+        with patch("services.video_renderer.os.name", "nt"), patch(
+            "services.video_renderer.tk.Toplevel", FakeWindow
+        ), patch("services.video_renderer.place_window_on_display"), patch(
+            "time.sleep",
+            side_effect=AssertionError("blocking wait"),
+        ):
+            self.renderer.start(handle.name, (0, 0, 1920, 1080))
+
+        self.assertTrue(self.renderer.is_playing)
+        self.assertEqual(self.runtime.players[0].state_queries, 1)
 
     def test_pause_resume_volume_and_stop_control_libvlc(self):
         self.start_renderer()
@@ -305,7 +376,10 @@ class VlcProjectorRendererTests(unittest.TestCase):
         self.assertEqual(preview.hwnd, 8181)
         self.assertFalse(preview.muted)
         self.assertIsNone(preview.volume)
-        self.assertEqual(self.runtime.media[1].options, [":no-audio"])
+        self.assertEqual(
+            self.runtime.media[1].options,
+            [":file-caching=300", ":no-audio"],
+        )
         self.assertEqual(preview.output_device_calls, [])
 
     def test_preview_audio_controls_do_not_mutate_projector_audio(self):
@@ -325,6 +399,21 @@ class VlcProjectorRendererTests(unittest.TestCase):
         self.assertFalse(projector.muted)
         self.assertEqual(projector.volume, 35)
         self.assertEqual(projector.output_device_calls, [(None, None)])
+        self.assertEqual(
+            [call[0] for call in projector.calls],
+            ["device", "mute", "volume", "play"],
+        )
+
+    def test_video_volume_change_does_not_reconfigure_audio_output(self):
+        self.start_renderer()
+        player = self.runtime.players[0]
+        player.calls.clear()
+        output_call_count = len(player.output_device_calls)
+
+        self.renderer.set_volume(0.25)
+
+        self.assertEqual(player.calls, [("volume", 25)])
+        self.assertEqual(len(player.output_device_calls), output_call_count)
 
     def test_unknown_mute_state_does_not_fail_projector_start(self):
         original_create = self.runtime.create_player
@@ -521,6 +610,26 @@ class VlcProjectorRendererTests(unittest.TestCase):
         for item in (projector_media, preview_media):
             self.assertEqual(item.release_count, 1)
 
+    def test_stop_does_not_block_waiting_for_vlc_state(self):
+        self.start_renderer(preview_hwnd=8181)
+        projector, preview = self.runtime.players
+
+        for player in (projector, preview):
+            def stop_without_state_change(player=player):
+                player.stop_count += 1
+
+            player.stop = stop_without_state_change
+
+        with patch(
+            "time.sleep",
+            side_effect=AssertionError("blocking wait while stopping video"),
+        ):
+            self.renderer.stop()
+
+        for player in (projector, preview):
+            self.assertEqual(player.stop_count, 1)
+            self.assertEqual(player.release_count, 1)
+
     def test_preview_failure_does_not_stop_projector(self):
         original_create_player = self.runtime.create_player
         call_count = 0
@@ -627,6 +736,8 @@ class VlcProjectorRendererTests(unittest.TestCase):
             with tempfile.NamedTemporaryFile(suffix='.mp4') as video:
                 with self.assertRaises(ValueError):
                     self.renderer.start(video.name, (0, 0, 0, 1080))
+                with self.assertRaisesRegex(ValueError, "preview"):
+                    self.renderer.start(video.name, None)
 
 if __name__ == '__main__':
     unittest.main()

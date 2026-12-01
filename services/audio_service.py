@@ -1,7 +1,6 @@
 """Streaming audio playback through the shared libVLC runtime."""
 
 import os
-import time
 from typing import Optional, Protocol
 
 from services.vlc_runtime import VlcRuntime, shared_vlc_runtime
@@ -21,7 +20,7 @@ class AudioPlayer(Protocol):
 
     def stop(self) -> None: ...
 
-    def set_volume(self, value: float) -> None: ...
+    def set_volume(self, value: float) -> bool: ...
 
     def get_mode(self) -> Optional[str]: ...
 
@@ -31,16 +30,18 @@ class AudioPlayer(Protocol):
 class VlcAudioService:
     """AudioPlayer that streams media instead of decoding it fully into RAM."""
 
-    STARTUP_CHECK_SECONDS = 0.25
-    STARTUP_POLL_SECONDS = 0.025
-
     def __init__(self, runtime: Optional[VlcRuntime] = None):
         self.volume = 0.5
         self._runtime = runtime or shared_vlc_runtime()
         self._player = None
         self._media = None
+        self._volume_pending = True
         self._closed = False
         self._initialization_error: Optional[Exception] = None
+        try:
+            self._player = self._create_player()
+        except Exception as error:
+            self._initialization_error = error
 
     @property
     def available(self) -> bool:
@@ -72,12 +73,17 @@ class VlcAudioService:
         absolute_path = os.path.abspath(path)
         if not os.path.isfile(absolute_path):
             raise FileNotFoundError(path)
-        self._ensure_player()
-        self._release_player(release_media=True)
+        if self._player is None:
+            self._ensure_player()
+        elif self._media is not None:
+            self.stop()
         try:
-            self._player = self._create_player()
+            if self._player is None:
+                self._player = self._create_player()
             self._media = self._runtime.create_media(absolute_path)
+            self._media.add_option(":file-caching=0")
             self._player.set_media(self._media)
+            self._volume_pending = True
         except Exception as error:
             self._release_player(release_media=True)
             raise RuntimeError(
@@ -88,21 +94,10 @@ class VlcAudioService:
         self._require_available()
         if self._media is None:
             raise RuntimeError("Chưa tải file âm thanh")
-        first_error = self._start_player()
-        if first_error is None:
-            return
-        try:
-            self._recreate_player()
-        except Exception as error:
-            raise RuntimeError(
-                f"libVLC audio recovery failed after {first_error}: {error}"
-            ) from error
-        retry_error = self._start_player()
-        if retry_error is not None:
-            raise RuntimeError(
-                "libVLC không thể phát âm thanh sau một lần tạo lại player; "
-                f"first={first_error}; retry={retry_error}"
-            )
+        self._set_unmuted_checked(self._player)
+        if self._player.play() == -1:
+            raise RuntimeError(self._audio_detail("play returned -1"))
+        self.set_volume(self.volume)
 
     def pause(self) -> None:
         if self.available and self.get_mode() == "playing":
@@ -118,16 +113,30 @@ class VlcAudioService:
             self._player.set_media(None)
         self._release_media()
 
-    def set_volume(self, value: float) -> None:
-        self.volume = max(0.0, min(1.0, float(value)))
-        if self._player is not None:
-            self._set_volume_checked(self._player)
+    def set_volume(self, value: float) -> bool:
+        volume = max(0.0, min(1.0, float(value)))
+        if volume != self.volume:
+            self._volume_pending = True
+        self.volume = volume
+        if not self._volume_pending:
+            return True
+        if self._player is None or self._media is None:
+            return False
+        states = self._runtime.vlc.State
+        if self._player.get_state() not in (states.Playing, states.Paused):
+            return False
+        if not self._set_volume_checked(self._player):
+            return False
+        self._volume_pending = False
+        return True
 
     def get_mode(self) -> Optional[str]:
         if not self.available:
             return None
         state = self._player.get_state()
         vlc = self._runtime.vlc
+        if self._volume_pending and state in (vlc.State.Playing, vlc.State.Paused):
+            self.set_volume(self.volume)
         if state == vlc.State.Paused:
             return "paused"
         if state in (vlc.State.Opening, vlc.State.Buffering, vlc.State.Playing):
@@ -153,48 +162,6 @@ class VlcAudioService:
             player.release()
             raise
 
-    def _recreate_player(self) -> None:
-        media = self._media
-        old_player = self._player
-        self._player = None
-        self._dispose_player(old_player)
-        player = self._create_player()
-        try:
-            player.set_media(media)
-        except Exception:
-            player.release()
-            raise
-        self._player = player
-
-    def _start_player(self) -> Optional[str]:
-        player = self._player
-        try:
-            play_result = player.play()
-            if play_result == -1:
-                return self._audio_detail("play returned -1")
-            device_result = player.audio_output_device_set(None, None)
-            if device_result not in (None, 0):
-                return self._audio_detail(
-                    f"audio_output_device_set(default) returned {device_result!r}"
-                )
-            self._set_unmuted_checked(player)
-            self._set_volume_checked(player)
-        except Exception as error:
-            return self._audio_detail(f"exception={error}")
-        states = self._runtime.vlc.State
-        deadline = time.monotonic() + self.STARTUP_CHECK_SECONDS
-        state = player.get_state()
-        while state in (
-            states.NothingSpecial,
-            states.Opening,
-            states.Buffering,
-        ) and time.monotonic() < deadline:
-            time.sleep(self.STARTUP_POLL_SECONDS)
-            state = player.get_state()
-        if state in (states.Error, states.Ended, states.Stopped):
-            return self._audio_detail(f"state={state}")
-        return None
-
     def _set_unmuted_checked(self, player) -> None:
         result = player.audio_set_mute(False)
         if result not in (None, 0):
@@ -209,13 +176,16 @@ class VlcAudioService:
         if isinstance(mute_state, (int, bool)) and mute_state > 0:
             raise RuntimeError("audio_set_mute(False) did not unmute the player")
 
-    def _set_volume_checked(self, player) -> None:
+    def _set_volume_checked(self, player) -> bool:
         requested = round(self.volume * 100)
         result = player.audio_set_volume(requested)
+        if result == -1:
+            return False
         if result != 0:
             raise RuntimeError(
                 f"audio_set_volume({requested}) returned {result!r}"
             )
+        return True
 
     def _audio_detail(self, reason: str) -> str:
         try:
@@ -250,6 +220,7 @@ class VlcAudioService:
     def _release_media(self) -> None:
         media = self._media
         self._media = None
+        self._volume_pending = True
         if media is not None:
             media.release()
 

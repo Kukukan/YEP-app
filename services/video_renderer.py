@@ -1,9 +1,8 @@
-"""Native libVLC projector rendering directly into a Windows HWND."""
+"""Render libVLC video into a Windows display or an in-app preview."""
 
 from __future__ import annotations
 
 import os
-import time
 import tkinter as tk
 from typing import Callable, Optional, Protocol, Tuple
 
@@ -22,7 +21,7 @@ class ProjectorRenderer(Protocol):
     def is_paused(self) -> bool: ...
     @property
     def is_native_repeat_active(self) -> bool: ...
-    def start(self, path: str, bounds: DisplayBounds, preview_hwnd: Optional[int] = None, repeat: bool = False, on_finished: Optional[Callable[[], None]] = None, on_error: Optional[Callable[[Exception], None]] = None, on_preview_error: Optional[Callable[[Exception], None]] = None) -> None: ...
+    def start(self, path: str, bounds: Optional[DisplayBounds], preview_hwnd: Optional[int] = None, repeat: bool = False, on_finished: Optional[Callable[[], None]] = None, on_error: Optional[Callable[[Exception], None]] = None, on_preview_error: Optional[Callable[[Exception], None]] = None) -> None: ...
     def pause(self) -> None: ...
     def resume(self) -> None: ...
     def stop(self) -> None: ...
@@ -31,13 +30,11 @@ class ProjectorRenderer(Protocol):
 
 
 class VlcProjectorRenderer:
-    """Let libVLC decode, synchronize audio, and render into a native host."""
+    """Render video into a native host while keeping audio in libVLC."""
 
+    LOCAL_FILE_CACHE_MS = 300
     PREVIEW_SYNC_INTERVAL_MS = 750
     PREVIEW_DRIFT_THRESHOLD_MS = 350
-    STARTUP_TIMEOUT_SECONDS = 1.5
-    STARTUP_POLL_SECONDS = 0.025
-    STOP_TIMEOUT_SECONDS = 0.25
 
     def __init__(self, root, runtime: Optional[VlcRuntime] = None):
         self._root = root
@@ -75,7 +72,7 @@ class VlcProjectorRenderer:
     def start(
         self,
         path,
-        bounds,
+        bounds: Optional[DisplayBounds],
         preview_hwnd=None,
         repeat=False,
         on_finished=None,
@@ -85,34 +82,40 @@ class VlcProjectorRenderer:
         self.stop()
         if not self.available:
             detail = self._runtime.error
-            raise RuntimeError(f"Projector libVLC không khả dụng: {detail or 'thiếu runtime/DLL/plugins'}")
+            raise RuntimeError(f"Video libVLC không khả dụng: {detail or 'thiếu runtime/DLL/plugins'}")
         if not path or not os.path.isfile(path):
             raise FileNotFoundError(path)
-        if bounds[2] <= 0 or bounds[3] <= 0:
+        if bounds is None and not preview_hwnd:
+            raise ValueError("Thiếu vùng preview trong ứng dụng khi không có màn hình phụ")
+        if bounds is not None and (bounds[2] <= 0 or bounds[3] <= 0):
             raise ValueError("Monitor bounds are invalid")
 
-        window = tk.Toplevel(self._root)
-        window.withdraw()
-        window.configure(bg="black")
-        window.overrideredirect(True)
-        window.attributes("-topmost", True)
-        window.update_idletasks()
-        place_window_on_display(window, bounds)
-        window.deiconify()
-        window.update_idletasks()
+        if bounds is None:
+            window_handle = preview_hwnd
+        else:
+            window = tk.Toplevel(self._root)
+            window.withdraw()
+            window.configure(bg="black")
+            window.overrideredirect(True)
+            window.attributes("-topmost", True)
+            window.update_idletasks()
+            place_window_on_display(window, bounds)
+            window.deiconify()
+            window.update_idletasks()
+            self._window = window
+            window_handle = window.winfo_id()
 
-        self._window = window
         self._native_repeat_active = bool(repeat)
         generation = self._generation
         self._start_projector(
             path,
-            window.winfo_id(),
+            window_handle,
             generation,
             repeat,
             on_finished,
             on_error,
         )
-        if preview_hwnd:
+        if bounds is not None and preview_hwnd:
             self._start_preview(
                 path,
                 preview_hwnd,
@@ -171,10 +174,11 @@ class VlcProjectorRenderer:
             self._player = player
             self._media = media
             self._attach_events(generation, on_finished, on_error)
+            self._prepare_projector_audio(player)
             play_result = player.play()
             if play_result == -1:
                 return "play returned -1"
-            self._prepare_projector_audio(player)
+            self._select_projector_audio_track(player)
             startup_error = self._verify_projector_startup(player)
             if startup_error is not None:
                 return startup_error
@@ -237,6 +241,9 @@ class VlcProjectorRenderer:
             if isinstance(mute_state, (int, bool)) and mute_state > 0:
                 raise RuntimeError("libVLC vẫn đang tắt tiếng video")
 
+        self._set_projector_volume(player)
+
+    def _set_projector_volume(self, player) -> None:
         volume = round(self._volume * 100)
         volume_result = player.audio_set_volume(volume)
         if volume_result not in (None, 0):
@@ -245,6 +252,7 @@ class VlcProjectorRenderer:
                 f"audio_set_volume returned {volume_result!r}"
             )
 
+    def _select_projector_audio_track(self, player) -> None:
         track_count = self._audio_track_count(player)
         current_track = self._audio_track(player)
         if track_count > 1 and current_track < 0:
@@ -263,19 +271,10 @@ class VlcProjectorRenderer:
 
     def _verify_projector_startup(self, player) -> Optional[str]:
         states = self._runtime.vlc.State
-        deadline = time.monotonic() + self.STARTUP_TIMEOUT_SECONDS
         state = player.get_state()
-        while time.monotonic() < deadline:
-            state = player.get_state()
-            if state in (states.Error, states.Ended, states.Stopped):
-                return f"state={state}"
-            if state in (states.Opening, states.Buffering, states.Playing):
-                return None
-            time.sleep(self.STARTUP_POLL_SECONDS)
-
         if state in (states.Error, states.Ended, states.Stopped):
             return f"state={state}"
-        return f"startup timeout, state={state}"
+        return None
 
     @staticmethod
     def _audio_track_count(player) -> int:
@@ -325,6 +324,7 @@ class VlcProjectorRenderer:
         player = self._runtime.create_player()
         media = self._runtime.create_media(path)
         try:
+            media.add_option(f":file-caching={self.LOCAL_FILE_CACHE_MS}")
             if no_audio:
                 media.add_option(":no-audio")
             if repeat:
@@ -386,7 +386,7 @@ class VlcProjectorRenderer:
     def set_volume(self, value: float) -> None:
         self._volume = max(0.0, min(1.0, float(value)))
         if self._player is not None:
-            self._prepare_projector_audio(self._player)
+            self._set_projector_volume(self._player)
 
     def stop(self) -> None:
         self._generation += 1
@@ -450,7 +450,6 @@ class VlcProjectorRenderer:
         if player is not None:
             try:
                 player.stop()
-                self._wait_for_stopped(player)
             finally:
                 try:
                     player.set_media(None)
@@ -458,21 +457,6 @@ class VlcProjectorRenderer:
                     player.release()
         if media is not None:
             media.release()
-
-    def _wait_for_stopped(self, player) -> None:
-        states = self._runtime.vlc.State
-        deadline = time.monotonic() + self.STOP_TIMEOUT_SECONDS
-        while time.monotonic() < deadline:
-            try:
-                if player.get_state() in (
-                    states.Stopped,
-                    states.Ended,
-                    states.Error,
-                ):
-                    return
-            except Exception:
-                return
-            time.sleep(self.STARTUP_POLL_SECONDS)
 
     def close(self) -> None:
         self.stop()

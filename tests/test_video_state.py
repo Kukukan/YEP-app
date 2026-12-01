@@ -136,6 +136,8 @@ class VideoStateTests(unittest.TestCase):
         window.video_playlist = [video_path] if video_path else []
         window.video_state = "selected" if video_path else "idle"
         window._music_paused_for_video = False
+        window._music_paused_for_external_audio = False
+        window._external_audio_active = False
         window.video_replay_paths = set()
         window.playlist_replay_enabled = False
         window._video_generation = 0
@@ -200,7 +202,7 @@ class VideoStateTests(unittest.TestCase):
                 call for call in window.projector_renderer.calls
                 if call[0] == "start"
             )
-            self.assertEqual(start_call[3], 7373)
+            self.assertIsNone(start_call[3])
             self.assertFalse(start_call[4])
             self.assertEqual(window.video_label.grid_calls[-1], "hide")
 
@@ -250,7 +252,35 @@ class VideoStateTests(unittest.TestCase):
             window.stop_video()
             self.assertEqual(playback.calls, ["pause", "resume"])
 
-    def test_preview_failure_keeps_projector_playing_and_shows_fallback(self):
+    def test_missing_secondary_display_uses_in_app_video_preview(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as video, patch(
+            "ui.main_window.get_secondary_display_geometry",
+            return_value=None,
+        ), patch("ui.main_window.messagebox.showerror") as showerror:
+            window = self.make_window(video.name)
+
+            window.play_video(video.name)
+
+            start_call = next(
+                call for call in window.projector_renderer.calls
+                if call[0] == "start"
+            )
+            self.assertIsNone(start_call[2])
+            self.assertEqual(start_call[3], 7373)
+            self.assertEqual(window.video_state, "playing")
+            self.assertEqual(window.video_label.grid_calls[-1], "hide")
+            self.assertIn(
+                "phát video trong ứng dụng",
+                window.status_label.config.call_args.kwargs["text"],
+            )
+            showerror.assert_not_called()
+
+            window.stop_video()
+
+            self.assertEqual(window.video_label.grid_calls[-1], "show")
+            self.assertEqual(self.latest_video_text(window), "Video đã dừng")
+
+    def test_projector_start_does_not_create_duplicate_in_app_preview(self):
         with tempfile.NamedTemporaryFile(suffix=".mp4") as video, patch(
             "ui.main_window.get_secondary_display_geometry",
             return_value=(1920, 0, 1920, 1080),
@@ -258,15 +288,14 @@ class VideoStateTests(unittest.TestCase):
             window = self.make_window(video.name)
             window.play_video(video.name)
 
-            window.projector_renderer.on_preview_error(RuntimeError("preview failed"))
-
+            start_call = next(
+                call for call in window.projector_renderer.calls
+                if call[0] == "start"
+            )
+            self.assertIsNone(start_call[3])
             self.assertEqual(window.video_state, "playing")
             self.assertTrue(window.projector_renderer.is_playing)
-            self.assertEqual(
-                self.latest_video_text(window),
-                "Preview không khả dụng\nVideo vẫn đang chiếu trên màn hình 2",
-            )
-            self.assertEqual(window.video_label.grid_calls[-1], "show")
+            self.assertEqual(window.video_label.grid_calls[-1], "hide")
 
     def test_user_stop_music_cancels_video_resume_ownership(self):
         playback = FakePlaybackController(paused=True)

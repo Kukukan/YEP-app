@@ -8,14 +8,17 @@ class FakeAudioPlayer:
     available = True
 
     def __init__(self):
-        self.mode = "playing"
+        self.mode = "stopped"
         self.calls = []
+        self.volume_ready = True
 
     def load(self, path):
         self.calls.append(("load", path))
+        self.mode = "stopped"
 
     def play(self):
         self.calls.append(("play",))
+        self.mode = "playing"
 
     def pause(self):
         self.calls.append(("pause",))
@@ -28,6 +31,7 @@ class FakeAudioPlayer:
 
     def set_volume(self, value):
         self.calls.append(("volume", value))
+        return self.volume_ready and self.mode in ("playing", "paused")
 
     def get_mode(self):
         return self.mode
@@ -103,6 +107,29 @@ class PlaybackControllerTests(unittest.TestCase):
 
         self.assertEqual(self.finished, [])
         self.assertTrue(self.controller.is_playing)
+
+    def test_start_retries_volume_until_vlc_audio_output_is_ready(self):
+        self.audio.volume_ready = False
+        self.controller.start("track.mp3", 0.4, 180)
+        apply_volume = self.scheduled[-2][1]
+
+        self.audio.volume_ready = True
+        apply_volume()
+
+        self.assertEqual(self.audio.calls.count(("volume", 0.4)), 3)
+
+    def test_exhausted_volume_retry_reports_an_error(self):
+        self.audio.volume_ready = False
+        self.controller.start("track.mp3", 0.4, 180)
+        callback = self.scheduled[-2][1]
+
+        for _ in range(39):
+            callback()
+            callback = self.scheduled[-1][1]
+        callback()
+
+        self.assertEqual(len(self.errors), 1)
+        self.assertIn("audio output", str(self.errors[0]))
 
 
 if __name__ == "__main__":

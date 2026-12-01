@@ -5,7 +5,7 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-from typing import Optional
+from typing import Callable, Optional
 
 from controllers.download_controller import DownloadController, DownloadResult
 from controllers.playback_controller import PlaybackController
@@ -15,6 +15,7 @@ from services.audio_service import AudioPlayer
 from services.display_service import (
     get_secondary_display_geometry,
 )
+from services.external_audio_detector import AudioSessionDetectionError
 from services.music_library import MusicLibraryPort, get_file_track_index
 from services.media_library_watcher import MediaLibraryWatcher
 from services.video_renderer import ProjectorRenderer
@@ -27,6 +28,7 @@ class MainWindow:
         ("starting", "restarting", "playing", "paused")
     )
     MEDIA_POLL_INTERVAL_MS = 1500
+    EXTERNAL_AUDIO_POLL_INTERVAL_MS = 1000
 
     def __init__(
         self,
@@ -35,6 +37,7 @@ class MainWindow:
         music_library: MusicLibraryPort,
         projector_renderer: ProjectorRenderer,
         video_library: VideoLibraryPort,
+        external_audio_detector: Optional[Callable[[], bool]] = None,
     ):
         self.root = root
         self.audio_service = audio_service
@@ -60,6 +63,10 @@ class MainWindow:
         self._video_generation = 0
         self._video_replay_callback = None
         self._music_paused_for_video = False
+        self._music_paused_for_external_audio = False
+        self._external_audio_active = False
+        self._external_audio_detector = external_audio_detector
+        self._external_audio_poll_callback = None
         self.music_volume = SESSIONS[self.current_session]["default_volume"]
         self.video_volume = 50
         self._volume_section = "music"
@@ -101,6 +108,11 @@ class MainWindow:
         self.set_status("Đang quét thư viện...", "#F59E0B")
         self.root.after(0, self._start_music_scan)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        if self._external_audio_detector is not None:
+            self._external_audio_poll_callback = self.root.after(
+                self.EXTERNAL_AUDIO_POLL_INTERVAL_MS,
+                self._poll_external_audio,
+            )
 
     def _create_download_controller(self):
         return DownloadController(
@@ -735,7 +747,7 @@ class MainWindow:
             "selected": (f"Đã chọn: {filename}", "▶ Phát Video", "#22C55E", tk.NORMAL),
             "starting": (f"Đang mở: {filename}", "⏳ Đang mở video...", "#64748B", tk.DISABLED),
             "restarting": (f"Đang phát lại video...\n{filename}", "⏳ Đang phát lại...", "#8B5CF6", tk.DISABLED),
-            "playing": (f"Đang phát trên màn hình 2\n{filename}", "⏸ Tạm dừng Video", "#F59E0B", tk.NORMAL),
+            "playing": (f"Đang phát video\n{filename}", "⏸ Tạm dừng Video", "#F59E0B", tk.NORMAL),
             "paused": (f"Đang tạm dừng\n{filename}", "▶ Tiếp tục Video", "#22C55E", tk.NORMAL),
             "stopped": ("Video đã dừng", "▶ Phát Video", "#22C55E", tk.NORMAL),
             "ended": ("Video đã kết thúc", "▶ Phát Video", "#22C55E", tk.NORMAL),
@@ -744,33 +756,111 @@ class MainWindow:
         text, button_text, color, state = presentations[self.video_state]
         self.video_label.config(image="", text=text)
         self.video_label.image = None
+        if self.video_state in ("playing", "paused"):
+            self.video_label.grid_remove()
+        else:
+            self.video_label.grid()
         self._set_video_button(button_text, color, state)
 
     def _show_preview_video(self):
         self.video_label.grid_remove()
 
-    def _show_preview_message(self, message):
-        self.video_label.config(image="", text=message)
-        self.video_label.image = None
-        self.video_label.grid()
+    def _resume_music_paused_for_video(self):
+        if self._music_paused_for_video:
+            self._music_paused_for_video = False
+            if self.playback_controller.is_paused:
+                if self._external_audio_active:
+                    self._music_paused_for_external_audio = True
+                else:
+                    try:
+                        self.playback_controller.resume()
+                        self._set_music_button("⏸ TẠM DỪNG", "#F59E0B")
+                    except Exception as error:
+                        messagebox.showerror(
+                            "Không thể tiếp tục nhạc nền",
+                            str(error),
+                        )
+        self._resume_music_paused_for_external_audio()
 
-    def _on_preview_error(self, error):
-        if self.video_state in self.VIDEO_ACTIVE_STATES:
-            self._show_preview_message(
-                "Preview không khả dụng\nVideo vẫn đang chiếu trên màn hình 2"
+    def _poll_external_audio(self):
+        self._external_audio_poll_callback = None
+        detector = self._external_audio_detector
+        if self._closed or detector is None:
+            return
+        try:
+            self._external_audio_active = detector()
+        except AudioSessionDetectionError as error:
+            self._disable_external_audio_monitor(error)
+            return
+
+        if self._external_audio_active:
+            self._pause_music_for_external_audio()
+        else:
+            self._resume_music_paused_for_external_audio()
+
+        if self._external_audio_detector is not None and not self._closed:
+            self._external_audio_poll_callback = self.root.after(
+                self.EXTERNAL_AUDIO_POLL_INTERVAL_MS,
+                self._poll_external_audio,
             )
 
-    def _resume_music_paused_for_video(self):
-        if not self._music_paused_for_video:
+    def _refresh_external_audio_state(self) -> bool:
+        detector = self._external_audio_detector
+        if detector is None:
+            return self._external_audio_active
+        try:
+            self._external_audio_active = detector()
+        except AudioSessionDetectionError as error:
+            self._disable_external_audio_monitor(error)
+            return False
+        return self._external_audio_active
+
+    def _pause_music_for_external_audio(self):
+        if (
+            self._music_paused_for_external_audio
+            or not self.playback_controller.is_playing
+        ):
             return
-        self._music_paused_for_video = False
+        try:
+            self.playback_controller.pause()
+        except Exception as error:
+            self._disable_external_audio_monitor(error)
+            return
+
+        self._music_paused_for_external_audio = True
+        self._set_music_button("▶ TIẾP TỤC", "#22C55E")
+        self.set_status(
+            "Nhạc YEP tạm dừng: ứng dụng khác đang phát âm thanh",
+            "#F59E0B",
+        )
+
+    def _resume_music_paused_for_external_audio(self):
+        if (
+            not self._music_paused_for_external_audio
+            or self._external_audio_active
+            or self._is_video_active()
+        ):
+            return
+        self._music_paused_for_external_audio = False
         if not self.playback_controller.is_paused:
             return
         try:
             self.playback_controller.resume()
-            self._set_music_button("⏸ TẠM DỪNG", "#F59E0B")
         except Exception as error:
-            messagebox.showerror("Không thể tiếp tục nhạc nền", str(error))
+            self._disable_external_audio_monitor(error)
+            return
+
+        self._set_music_button("⏸ TẠM DỪNG", "#F59E0B")
+        self.set_status("Tiếp tục nhạc nền", "#22C55E")
+
+    def _disable_external_audio_monitor(self, error):
+        self._external_audio_detector = None
+        self._external_audio_active = False
+        self._music_paused_for_external_audio = False
+        self.set_status(
+            f"Không thể ưu tiên âm thanh ứng dụng khác: {error}",
+            "#EF4444",
+        )
 
     def _finish_video_terminal_state(
         self,
@@ -786,6 +876,7 @@ class MainWindow:
 
     def _stop_active_music(self):
         self._music_paused_for_video = False
+        self._music_paused_for_external_audio = False
         if not self.playback_controller.is_active:
             return
         try:
@@ -985,6 +1076,13 @@ class MainWindow:
 
     def play_current(self):
         self._select_volume_section("music")
+        if self._refresh_external_audio_state():
+            self._pause_music_for_external_audio()
+            self.set_status(
+                "Nhạc YEP tạm dừng: ứng dụng khác đang phát âm thanh",
+                "#F59E0B",
+            )
+            return
         if self._is_video_active():
             self.stop_video()
         if not self.audio_service.available:
@@ -1030,7 +1128,11 @@ class MainWindow:
                 "Hãy dừng video trước khi phát nhạc nền.",
             )
             return
+        if self.playback_controller.is_active and self._refresh_external_audio_state():
+            self._pause_music_for_external_audio()
+            return
         if self.playback_controller.is_paused:
+            self._music_paused_for_external_audio = False
             try:
                 self.playback_controller.resume()
             except Exception as error:
@@ -1044,6 +1146,7 @@ class MainWindow:
 
     def pause_music(self):
         self._select_volume_section("music")
+        self._music_paused_for_external_audio = False
         if self.audio_service.available and self.playback_controller.is_playing:
             try:
                 self.playback_controller.pause()
@@ -1056,6 +1159,7 @@ class MainWindow:
     def stop_music(self):
         self._select_volume_section("music")
         self._music_paused_for_video = False
+        self._music_paused_for_external_audio = False
         if self.audio_service.available:
             try:
                 self.playback_controller.stop()
@@ -1466,10 +1570,6 @@ class MainWindow:
                 self._music_paused_for_video = True
                 self._set_music_button("▶ TIẾP TỤC", "#22C55E")
             bounds = get_secondary_display_geometry()
-            if bounds is None:
-                raise RuntimeError(
-                    "Không tìm thấy màn hình thứ hai. Hãy bật chế độ Extend trong Windows trước khi phát video."
-                )
             if not self.projector_renderer.available:
                 raise RuntimeError(
                     "Runtime libVLC không khả dụng. Hãy cài lại ứng dụng để khôi phục libvlc.dll và thư mục plugins."
@@ -1477,8 +1577,10 @@ class MainWindow:
             self.projector_renderer.set_volume(
                 self._get_section_volume("video") / 100.0
             )
-            self.video_preview_host.update_idletasks()
-            preview_hwnd = self.video_preview_host.winfo_id()
+            preview_hwnd = None
+            if bounds is None:
+                self.video_preview_host.update_idletasks()
+                preview_hwnd = self.video_preview_host.winfo_id()
             self.projector_renderer.start(
                 path,
                 bounds,
@@ -1489,7 +1591,6 @@ class MainWindow:
                     error,
                     generation,
                 ),
-                on_preview_error=self._on_preview_error,
             )
         except Exception as failure:
             self._invalidate_video_replay()
@@ -1510,10 +1611,10 @@ class MainWindow:
         self.video_state = "playing"
         self._set_video_button("⏸ Tạm dừng Video", "#F59E0B")
         self._show_preview_video()
-        self.set_status(
-            "Đang chiếu video nền trên màn hình thứ hai",
-            "#3B82F6",
-        )
+        if bounds is None:
+            self.set_status("Không tìm thấy màn hình thứ hai; phát video trong ứng dụng", "#3B82F6")
+        else:
+            self.set_status("Đang chiếu video nền trên màn hình thứ hai", "#3B82F6")
 
     def _on_native_video_error(self, error, generation=None):
         if generation is not None and generation != self._video_generation:
@@ -1633,6 +1734,13 @@ class MainWindow:
             watcher.close()
         callback = getattr(self, "_music_scan_callback", None)
         self._music_scan_callback = None
+        if callback is not None:
+            try:
+                self.root.after_cancel(callback)
+            except tk.TclError:
+                pass
+        callback = getattr(self, "_external_audio_poll_callback", None)
+        self._external_audio_poll_callback = None
         if callback is not None:
             try:
                 self.root.after_cancel(callback)

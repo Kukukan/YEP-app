@@ -42,6 +42,8 @@ class TrackListMappingTests(unittest.TestCase):
         }
         self.window.track_listbox = FakeListbox((1,))
         self.window.playback_controller = SimpleNamespace(is_active=False)
+        self.window._external_audio_detector = None
+        self.window._external_audio_active = False
         self.window.now_playing = SimpleNamespace(config=lambda **kwargs: None)
         self.window._updating_track_list = False
 

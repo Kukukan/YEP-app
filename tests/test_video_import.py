@@ -40,7 +40,12 @@ class VideoImportTests(unittest.TestCase):
         window.video_state = "selected"
         window.video_listbox = FakeListbox()
         window.video_listbox.selection = (1,)
-        window.video_label = SimpleNamespace(config=Mock(), image="old-image")
+        window.video_label = SimpleNamespace(
+            config=Mock(),
+            grid=Mock(),
+            grid_remove=Mock(),
+            image="old-image",
+        )
         window.video_toggle_btn = SimpleNamespace(config=Mock())
         window.video_replay_btn = SimpleNamespace(config=Mock())
         window.root = SimpleNamespace(after_cancel=Mock())
@@ -71,6 +76,8 @@ class VideoImportTests(unittest.TestCase):
         window.video_state = "idle"
         window.video_label = SimpleNamespace(
             config=lambda **kwargs: None,
+            grid=lambda: None,
+            grid_remove=lambda: None,
             image=None,
         )
         window.video_toggle_btn = SimpleNamespace(config=lambda **kwargs: None)

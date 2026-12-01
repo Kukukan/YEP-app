@@ -68,7 +68,6 @@ a = Analysis(
     datas=yt_dlp_ejs_datas + vlc_datas,
     hiddenimports=[
         "vlc",
-        "tests.runtime_smoke",
         "controllers.download_controller",
         "services.music_download_service",
         "services.free_music_sources",
@@ -88,6 +87,9 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
+        "tests",
+        "truststore._macos",
+        "truststore._openssl",
         "yt_dlp.extractor._extractors",
         "Cryptodome",
         "brotli",

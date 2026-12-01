@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import tkinter as tk
@@ -410,3 +411,7 @@ def run(arguments: List[str]) -> None:
         run_video_stress_test()
     else:
         raise SystemExit(f"Unknown test command: {' '.join(arguments)}")
+
+
+if __name__ == "__main__":
+    run(sys.argv[1:])

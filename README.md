@@ -20,9 +20,10 @@ PowerShell này, không thay đổi policy lưu trên máy:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
-Quy trình cài dependencies, chạy kiểm thử, đóng gói bằng PyInstaller, rồi kiểm
-tra runtime, giao diện, âm thanh streaming libVLC với tên file Unicode và giải
-mã video local bằng file EXE. Artifact phát hành duy nhất là
+Quy trình cài runtime/build dependencies vào môi trường build, chạy unit và
+source smoke tests, đóng gói bằng PyInstaller, rồi kiểm tra archive để bảo đảm
+tests/dev tools, backend truststore không dành cho Windows và tài liệu FFmpeg
+không bị đóng gói. Artifact phát hành duy nhất là
 `dist\YEP-Music-Controller.exe`. Định dạng production ưu tiên MP3/WAV và video
 MP4 H.264/AAC.
 Dữ liệu mặc định nằm trong `media` cạnh file EXE (khi chạy source thì cạnh
@@ -38,7 +39,7 @@ Build nên dùng cùng phiên bản Windows/Python cho từng đợt phát hành
 EXE trên máy Windows sạch trước khi gửi cho khách hàng.
 
 ## Cấu trúc mã nguồn
-- `app.py`: composition root, nối các service với UI và khởi chạy app/smoke-test.
+- `app.py`: composition root, nối các service với UI và khởi chạy app.
 - `config.py`: xác định thư mục media cạnh app và tương thích với thư viện cũ.
 - `ui/main_window.py`: dựng giao diện, nhận thao tác và cập nhật trạng thái hiển thị.
 - `domain.py`: cấu hình session, kiểu dữ liệu và quy tắc playlist/thời lượng.
@@ -139,10 +140,11 @@ Trong app này chỉ cần:
   `media/videos` và đưa vào danh sách, không tự phát. App cũng tự quét video đã
   có sẵn trong thư mục này và các thư mục con, với định dạng
   `MP4/MOV/MKV/AVI/M4V/WEBM/WMV/MPEG/MPG`.
-- Chọn video trong danh sách rồi bấm `▶ Phát Video`. Máy chiếu/màn hình thứ hai
-  phải được Windows đặt ở chế độ Extend; video chạy borderless đúng physical
-  bounds trên màn hình đó, giữ tỉ lệ hình và nền đen, còn app điều khiển vẫn ở
-  màn laptop. Live preview trong app được tắt để không làm giảm FPS projector.
+- Chọn video trong danh sách rồi bấm `▶ Phát Video`. Nếu có màn hình thứ hai
+  được Windows đặt ở chế độ Extend, video chạy borderless đúng physical bounds
+  trên màn hình đó, giữ tỉ lệ hình và nền đen, còn app điều khiển vẫn ở màn
+  laptop. Nếu không tìm thấy màn hình thứ hai, video phát trực tiếp trong khung
+  preview của app. Live preview chỉ tắt khi video đang chiếu trên màn hình phụ.
 - Tiếng video phát qua đầu ra âm thanh mặc định Windows. Hãy đặt loa kéo làm
   thiết bị phát mặc định trong Windows trước khi chạy video; thanh âm lượng
   trong app điều chỉnh tiếng video.
@@ -150,3 +152,6 @@ Trong app này chỉ cần:
   dừng hoặc kết thúc. Video hết sẽ chờ thao tác; dùng `⏭ Kế tiếp` để phát clip
   sau, `⏮ Trước` để quay lại, `⏸ Tạm dừng Video` để tạm dừng/tiếp tục.
 - Bấm `DỪNG VIDEO (Esc)` để dừng video và trở về màn hình app.
+- Trên Windows, nếu một ứng dụng khác đang phát âm thanh, nhạc YEP sẽ tự tạm
+  dừng và tiếp tục khi ứng dụng đó ngừng phát. Việc phát hiện được kiểm tra
+  định kỳ khoảng mỗi giây.

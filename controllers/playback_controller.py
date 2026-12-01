@@ -27,6 +27,7 @@ class PlaybackController:
         self.track_started_at = None
         self.track_elapsed_before_pause = 0.0
         self.track_duration = None
+        self._volume = 0.5
         self._check_generation = 0
 
     @property
@@ -35,6 +36,8 @@ class PlaybackController:
 
     def start(self, path: str, volume: float, duration: Optional[float]) -> None:
         self._check_generation += 1
+        generation = self._check_generation
+        self._volume = volume
         try:
             self.audio.load(path)
             self.audio.set_volume(volume)
@@ -52,7 +55,14 @@ class PlaybackController:
         self.track_started_at = time.monotonic()
         self.track_elapsed_before_pause = 0.0
         self.track_duration = duration
-        self._schedule_check(self._check_generation)
+        try:
+            volume_applied = self.audio.set_volume(volume)
+        except Exception as error:
+            self.on_error(error)
+        else:
+            if not volume_applied:
+                self._schedule_volume_apply(generation)
+        self._schedule_check(generation)
 
     def pause(self) -> None:
         if not self.is_playing:
@@ -122,6 +132,31 @@ class PlaybackController:
 
     def _schedule_check(self, generation) -> None:
         self.schedule(1000, lambda: self.check_music_end(generation))
+
+    def _schedule_volume_apply(self, generation, attempts=40) -> None:
+        self.schedule(
+            25,
+            lambda: self._apply_volume_when_ready(generation, attempts),
+        )
+
+    def _apply_volume_when_ready(self, generation, attempts) -> None:
+        if generation != self._check_generation or not self.is_active:
+            return
+        try:
+            if self.audio.set_volume(self._volume):
+                return
+        except Exception as error:
+            self.on_error(error)
+            return
+        if attempts > 1:
+            self._schedule_volume_apply(generation, attempts - 1)
+        else:
+            self.on_error(
+                RuntimeError(
+                    "libVLC audio output did not accept the requested volume "
+                    "after playback started"
+                )
+            )
 
     def _reset(self) -> None:
         self._check_generation += 1

@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from services.audio_service import VlcAudioService
 
@@ -20,7 +21,11 @@ class FakeState:
 class FakeMedia:
     def __init__(self, path):
         self.path = path
+        self.options = []
         self.release_count = 0
+
+    def add_option(self, option):
+        self.options.append(option)
 
     def release(self):
         self.release_count += 1
@@ -29,6 +34,7 @@ class FakeMedia:
 class FakePlayer:
     def __init__(self, play_results=None, play_states=None):
         self.state = FakeState.Stopped
+        self.state_queries = 0
         self.media = None
         self.calls = []
         self.release_count = 0
@@ -58,6 +64,10 @@ class FakePlayer:
 
     def audio_set_volume(self, value):
         self.calls.append(("volume", value))
+        if self.media is None:
+            return -1
+        if self.state not in (FakeState.Playing, FakeState.Paused):
+            return -1
         return self.volume_result
 
     def audio_set_mute(self, value):
@@ -79,6 +89,7 @@ class FakePlayer:
         return None
 
     def get_state(self):
+        self.state_queries += 1
         return self.state
 
     def release(self):
@@ -120,37 +131,152 @@ class VlcAudioServiceTests(unittest.TestCase):
             service.load(self._audio_file(folder))
             service.set_volume(0.37)
             player = service._player
+            media = service._media
+            self.assertEqual(
+                [call for call in player.calls if call[0] == "device"],
+                [("device", None, None)],
+            )
+            self.assertEqual(media.options, [":file-caching=0"])
             player.calls.clear()
             service.play()
         self.assertEqual(
-            player.calls[:4],
-            [
-                ("play",),
-                ("device", None, None),
-                ("mute", False),
-                ("volume", 37),
-            ],
+            player.calls,
+            [("mute", False), ("play",), ("volume", 37)],
         )
 
-    def test_player_is_created_lazily_on_first_load(self):
+    def test_player_is_created_before_first_load(self):
         service = VlcAudioService(self.runtime)
         self.assertTrue(service.available)
-        self.assertEqual(self.runtime.players, [])
+        self.assertEqual(len(self.runtime.players), 1)
         service.set_volume(0.35)
         with tempfile.TemporaryDirectory() as folder:
             service.load(self._audio_file(folder))
-        self.assertEqual(len(self.runtime.players), 2)
+        self.assertEqual(len(self.runtime.players), 1)
         service.play()
         self.assertIn(("volume", 35), service._player.calls)
 
+    def test_loading_another_track_reuses_player_and_releases_old_media(self):
+        service = VlcAudioService(self.runtime)
+        with tempfile.TemporaryDirectory() as folder:
+            first_path = self._audio_file(folder, "first.mp3")
+            second_path = self._audio_file(folder, "second.mp3")
+            service.load(first_path)
+            player = service._player
+            first_media = service._media
+
+            service.load(second_path)
+
+        self.assertIs(service._player, player)
+        self.assertEqual(len(self.runtime.players), 1)
+        self.assertEqual(first_media.release_count, 1)
+        self.assertEqual(service._media.path, os.path.abspath(second_path))
+        service.close()
+
+    def test_play_does_not_block_waiting_for_startup_state(self):
+        self.runtime.player_factory = lambda: FakePlayer(
+            play_states=[FakeState.NothingSpecial]
+        )
+        service = VlcAudioService(self.runtime)
+        with tempfile.TemporaryDirectory() as folder:
+            service.load(self._audio_file(folder))
+            player = service._player
+            with patch("time.sleep", side_effect=AssertionError("blocking wait")):
+                service.play()
+
+        self.assertEqual(player.state_queries, 1)
+        self.assertEqual(len(self.runtime.players), 1)
+
+    def test_play_does_not_retry_while_vlc_state_is_transitioning(self):
+        for state in (FakeState.Stopped, FakeState.Ended):
+            with self.subTest(state=state):
+                runtime = FakeRuntime()
+                runtime.player_factory = lambda state=state: FakePlayer(
+                    play_states=[state]
+                )
+                service = VlcAudioService(runtime)
+                with tempfile.TemporaryDirectory() as folder:
+                    service.load(self._audio_file(folder))
+                    player = service._player
+                    service.play()
+
+                self.assertEqual(len(runtime.players), 1)
+                self.assertEqual(player.calls.count(("play",)), 1)
+                service.close()
+
+    def test_play_does_not_restart_after_libvlc_accepts_play(self):
+        self.runtime.player_factory = lambda: FakePlayer(
+            play_states=[FakeState.Error]
+        )
+        service = VlcAudioService(self.runtime)
+        with tempfile.TemporaryDirectory() as folder:
+            service.load(self._audio_file(folder))
+            player = service._player
+            service.play()
+
+        self.assertEqual(len(self.runtime.players), 1)
+        self.assertEqual(player.calls.count(("play",)), 1)
+        service.close()
+
+    def test_play_exception_does_not_trigger_a_second_start(self):
+        class PlayerRaisesAfterPlay(FakePlayer):
+            def play(self):
+                super().play()
+                raise RuntimeError("late play error")
+
+        self.runtime.player_factory = PlayerRaisesAfterPlay
+        service = VlcAudioService(self.runtime)
+        with tempfile.TemporaryDirectory() as folder:
+            service.load(self._audio_file(folder))
+            player = service._player
+            with self.assertRaisesRegex(RuntimeError, "late play error"):
+                service.play()
+
+        self.assertEqual(len(self.runtime.players), 1)
+        self.assertEqual(player.calls.count(("play",)), 1)
+        service.close()
+
     def test_volume_failure_is_reported(self):
         service = VlcAudioService(self.runtime)
-        service._ensure_player()
-        service._player.volume_result = -1
+        with tempfile.TemporaryDirectory() as folder:
+            service.load(self._audio_file(folder))
+        service._player.state = FakeState.Playing
+        service._player.volume_result = -2
         with self.assertRaisesRegex(RuntimeError, "audio_set_volume"):
             service.set_volume(0.25)
 
-    def test_mute_failure_is_reported_during_player_creation(self):
+    def test_volume_is_retried_after_libvlc_initializes_its_audio_output(self):
+        service = VlcAudioService(self.runtime)
+        with tempfile.TemporaryDirectory() as folder:
+            service.load(self._audio_file(folder))
+        service._player.state = FakeState.Playing
+        service._player.volume_result = -1
+
+        self.assertFalse(service.set_volume(0.3))
+        self.assertTrue(service._volume_pending)
+
+        service._player.volume_result = 0
+        self.assertTrue(service.set_volume(0.3))
+        self.assertFalse(service._volume_pending)
+
+    def test_volume_after_stop_is_cached_until_media_is_loaded_again(self):
+        service = VlcAudioService(self.runtime)
+        with tempfile.TemporaryDirectory() as folder:
+            service.load(self._audio_file(folder, "first.mp3"))
+            service.play()
+            player = service._player
+            service.stop()
+            player.calls.clear()
+
+            service.set_volume(0.3)
+
+            self.assertEqual(service.volume, 0.3)
+            self.assertNotIn(("volume", 30), player.calls)
+            service.load(self._audio_file(folder, "second.mp3"))
+            service.play()
+
+        self.assertIn(("volume", 30), player.calls)
+
+    def test_mute_failure_is_reported_without_playing(self):
         def factory():
             player = FakePlayer()
             player.mute_result = -1
@@ -159,8 +285,11 @@ class VlcAudioServiceTests(unittest.TestCase):
         service = VlcAudioService(self.runtime)
         with tempfile.TemporaryDirectory() as folder:
             service.load(self._audio_file(folder))
-            with self.assertRaisesRegex(RuntimeError, "sau một lần"):
+            player = service._player
+            with self.assertRaisesRegex(RuntimeError, "audio_set_mute"):
                 service.play()
+        self.assertEqual(len(self.runtime.players), 1)
+        self.assertNotIn(("play",), player.calls)
 
     def test_unknown_mute_state_before_playback_is_not_device_failure(self):
         def factory():
@@ -176,54 +305,16 @@ class VlcAudioServiceTests(unittest.TestCase):
         self.assertTrue(service.available)
         self.assertIsNotNone(service._player)
 
-    def test_stale_player_is_recreated_and_retried_once(self):
-        count = [0]
-        def factory():
-            count[0] += 1
-            if count[0] == 2:
-                return FakePlayer(play_states=[FakeState.Error])
-            return FakePlayer()
-        self.runtime.player_factory = factory
+    def test_play_failure_is_reported_without_recreating_player(self):
+        self.runtime.player_factory = lambda: FakePlayer(play_results=[-1])
         service = VlcAudioService(self.runtime)
         with tempfile.TemporaryDirectory() as folder:
             service.load(self._audio_file(folder))
-            stale = service._player
-            service.play()
-        self.assertEqual(len(self.runtime.players), 3)
-        self.assertEqual(stale.release_count, 1)
-        self.assertEqual(self.runtime.players[-1].calls.count(("play",)), 1)
-
-    def test_retry_failure_raises_without_looping(self):
-        count = [0]
-        def factory():
-            count[0] += 1
-            if count[0] >= 2:
-                return FakePlayer(play_states=[FakeState.Error])
-            return FakePlayer()
-        self.runtime.player_factory = factory
-        service = VlcAudioService(self.runtime)
-        with tempfile.TemporaryDirectory() as folder:
-            service.load(self._audio_file(folder))
-            with self.assertRaisesRegex(RuntimeError, "sau một lần"):
+            player = service._player
+            with self.assertRaisesRegex(RuntimeError, "play returned -1"):
                 service.play()
-        self.assertEqual(len(self.runtime.players), 3)
-
-    def test_recreate_and_close_release_media_only_once(self):
-        count = [0]
-        def factory():
-            count[0] += 1
-            if count[0] == 2:
-                return FakePlayer(play_states=[FakeState.Error])
-            return FakePlayer()
-        self.runtime.player_factory = factory
-        service = VlcAudioService(self.runtime)
-        with tempfile.TemporaryDirectory() as folder:
-            service.load(self._audio_file(folder))
-            media = service._media
-            service.play()
-            service.close()
-            service.close()
-        self.assertEqual(media.release_count, 1)
+        self.assertEqual(len(self.runtime.players), 1)
+        self.assertEqual(player.calls.count(("play",)), 1)
 
     def test_pause_resume_stop_and_get_mode_remain_compatible(self):
         service = VlcAudioService(self.runtime)
@@ -268,9 +359,11 @@ class VlcAudioServiceTests(unittest.TestCase):
 
     def test_volume_is_clamped_and_converted_to_libvlc_percent(self):
         service = VlcAudioService(self.runtime)
-        service._ensure_player()
-        service.set_volume(2)
-        service.set_volume(-1)
+        with tempfile.TemporaryDirectory() as folder:
+            service.load(self._audio_file(folder))
+            service._player.state = FakeState.Playing
+            service.set_volume(2)
+            service.set_volume(-1)
         self.assertEqual(service.volume, 0.0)
         self.assertEqual(
             [call for call in service._player.calls if call[0] == "volume"],

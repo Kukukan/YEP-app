@@ -1,12 +1,12 @@
 """Application entry point."""
 
-import sys
 import tkinter as tk
 
 from config import MUSIC_DIR, VIDEO_DIR, ensure_media_directories
 from domain import SESSIONS
 from services.audio_service import VlcAudioService
 from services.display_service import enable_per_monitor_dpi_awareness
+from services.external_audio_detector import WindowsAudioSessionDetector
 from services.music_library import MusicLibrary
 from services.video_library import VideoLibrary
 from services.video_renderer import VlcProjectorRenderer
@@ -24,15 +24,11 @@ def create_main_window(root: tk.Tk) -> MainWindow:
         music_library=music_library,
         projector_renderer=VlcProjectorRenderer(root, vlc_runtime),
         video_library=VideoLibrary(VIDEO_DIR),
+        external_audio_detector=WindowsAudioSessionDetector().has_external_audio,
     )
 
 
 def main() -> None:
-    if len(sys.argv) > 1:
-        from tests.runtime_smoke import run
-        run(sys.argv[1:])
-        return
-
     enable_per_monitor_dpi_awareness()
     root = tk.Tk()
     create_main_window(root)
