@@ -1577,10 +1577,8 @@ class MainWindow:
             self.projector_renderer.set_volume(
                 self._get_section_volume("video") / 100.0
             )
-            preview_hwnd = None
-            if bounds is None:
-                self.video_preview_host.update_idletasks()
-                preview_hwnd = self.video_preview_host.winfo_id()
+            self.video_preview_host.update_idletasks()
+            preview_hwnd = self.video_preview_host.winfo_id()
             self.projector_renderer.start(
                 path,
                 bounds,

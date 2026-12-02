@@ -202,7 +202,7 @@ class VideoStateTests(unittest.TestCase):
                 call for call in window.projector_renderer.calls
                 if call[0] == "start"
             )
-            self.assertIsNone(start_call[3])
+            self.assertEqual(start_call[3], 7373)
             self.assertFalse(start_call[4])
             self.assertEqual(window.video_label.grid_calls[-1], "hide")
 
@@ -280,7 +280,7 @@ class VideoStateTests(unittest.TestCase):
             self.assertEqual(window.video_label.grid_calls[-1], "show")
             self.assertEqual(self.latest_video_text(window), "Video đã dừng")
 
-    def test_projector_start_does_not_create_duplicate_in_app_preview(self):
+    def test_projector_start_also_shows_in_app_preview(self):
         with tempfile.NamedTemporaryFile(suffix=".mp4") as video, patch(
             "ui.main_window.get_secondary_display_geometry",
             return_value=(1920, 0, 1920, 1080),
@@ -292,7 +292,8 @@ class VideoStateTests(unittest.TestCase):
                 call for call in window.projector_renderer.calls
                 if call[0] == "start"
             )
-            self.assertIsNone(start_call[3])
+            self.assertEqual(start_call[3], 7373)
+            self.assertGreater(window.video_preview_host.update_count, 0)
             self.assertEqual(window.video_state, "playing")
             self.assertTrue(window.projector_renderer.is_playing)
             self.assertEqual(window.video_label.grid_calls[-1], "hide")
