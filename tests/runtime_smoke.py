@@ -228,7 +228,7 @@ def run_ui_test() -> None:
         if len(app.session_buttons) != 6:
             raise SystemExit("The session selector did not initialize six buttons")
         expected_indices = list(range(len(app.local_files[app.current_session])))
-        if app.visible_track_indices != expected_indices:
+        if app.music_playlist_view.visible_track_indices != expected_indices:
             raise SystemExit("The UI track list does not match downloaded music files")
         if app.track_listbox.size() != len(expected_indices):
             raise SystemExit("The UI displays tracks without downloaded files")

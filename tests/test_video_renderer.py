@@ -58,6 +58,8 @@ class FakePlayer:
         self.mute_result = None
         self.volume_result = 0
         self.fixed_time = None
+        self.mouse_input_values = []
+        self.key_input_values = []
 
     def set_media(self, media):
         self.media = media
@@ -67,6 +69,12 @@ class FakePlayer:
 
     def video_set_scale(self, scale):
         self.scale = scale
+
+    def video_set_mouse_input(self, enabled):
+        self.mouse_input_values.append(enabled)
+
+    def video_set_key_input(self, enabled):
+        self.key_input_values.append(enabled)
 
     def audio_set_volume(self, value):
         self.volume = value
@@ -173,12 +181,31 @@ class FakeWindow:
         self.root = root
         self.calls = []
         self.destroy_count = 0
+        self.window_protocols = {}
+        self.bindings = {}
+        self.root_x = 140
+        self.root_y = 140
 
     def withdraw(self):
         self.calls.append(('withdraw',))
 
     def configure(self, **kwargs):
         self.calls.append(('configure', kwargs))
+
+    def title(self, value):
+        self.calls.append(('title', value))
+
+    def resizable(self, width, height):
+        self.calls.append(('resizable', width, height))
+
+    def geometry(self, value):
+        self.calls.append(('geometry', value))
+
+    def protocol(self, name, callback):
+        self.window_protocols[name] = callback
+
+    def bind(self, event, callback):
+        self.bindings[event] = callback
 
     def overrideredirect(self, value):
         self.calls.append(('overrideredirect', value))
@@ -194,6 +221,12 @@ class FakeWindow:
 
     def winfo_id(self):
         return 4242
+
+    def winfo_rootx(self):
+        return self.root_x
+
+    def winfo_rooty(self):
+        return self.root_y
 
     def destroy(self):
         self.destroy_count += 1
@@ -214,30 +247,63 @@ class FakeRoot:
             if scheduled[2] != token
         ]
 
+    def winfo_rootx(self):
+        return 100
+
+    def winfo_rooty(self):
+        return 100
+
+    def winfo_screenwidth(self):
+        return 1920
+
+    def winfo_screenheight(self):
+        return 1080
+
 
 class VlcProjectorRendererTests(unittest.TestCase):
     def setUp(self):
         self.root = FakeRoot()
         self.runtime = FakeRuntime()
+        toplevel_patch = patch(
+            "services.video_renderer.tk.Toplevel",
+            FakeWindow,
+        )
+        toplevel_patch.start()
+        self.addCleanup(toplevel_patch.stop)
         self.renderer = VlcProjectorRenderer(self.root, self.runtime)
+        self.addCleanup(self.renderer.close)
 
-    def start_renderer(self, on_finished=None, on_error=None, preview_hwnd=None, on_preview_error=None):
+    def start_renderer(
+        self,
+        on_finished=None,
+        on_error=None,
+        bounds=(1920, 0, 1920, 1080),
+        preview_hwnd=8181,
+        on_preview_error=None,
+        on_window_close=None,
+        display_placement=None,
+    ):
         handle = tempfile.NamedTemporaryFile(suffix='.mp4', delete=False)
         handle.close()
         self.addCleanup(lambda: os.path.exists(handle.name) and os.remove(handle.name))
-        bounds = (-1920, 0, 1920, 1080)
+        if display_placement is None:
+            display_placement = Mock()
         with patch('services.video_renderer.os.name', 'nt'), patch(
             'services.video_renderer.tk.Toplevel', FakeWindow
-        ), patch('services.video_renderer.place_window_on_display') as place:
+        ), patch(
+            "services.video_renderer.place_window_on_display",
+            display_placement,
+        ):
             self.renderer.start(
                 handle.name,
                 bounds,
-                preview_hwnd=preview_hwnd,
+                preview_hwnd,
                 on_finished=on_finished,
                 on_error=on_error,
                 on_preview_error=on_preview_error,
+                on_window_close=on_window_close,
             )
-        return bounds, place
+        return self.renderer._window
 
     def test_native_repeat_is_applied_to_projector_and_preview_media(self):
         handle = tempfile.NamedTemporaryFile(suffix='.mp4', delete=False)
@@ -247,11 +313,11 @@ class VlcProjectorRendererTests(unittest.TestCase):
         )
         with patch('services.video_renderer.os.name', 'nt'), patch(
             'services.video_renderer.tk.Toplevel', FakeWindow
-        ), patch('services.video_renderer.place_window_on_display'):
+        ), patch("services.video_renderer.place_window_on_display"):
             self.renderer.start(
                 handle.name,
                 (-1920, 0, 1920, 1080),
-                preview_hwnd=8181,
+                8181,
                 repeat=True,
             )
 
@@ -269,20 +335,53 @@ class VlcProjectorRendererTests(unittest.TestCase):
 
         self.assertFalse(self.renderer.is_native_repeat_active)
 
-    def test_start_binds_hwnd_places_monitor_and_uses_single_player_for_audio_video(self):
-        bounds, place = self.start_renderer()
-        player = self.runtime.players[0]
+    def test_secondary_display_is_filled_and_app_preview_stays_active(self):
+        bounds = (-1920, 0, 1920, 1080)
+        place_window = Mock()
+        window = self.start_renderer(
+            bounds=bounds,
+            display_placement=place_window,
+        )
 
-        place.assert_called_once_with(self.renderer._window, bounds)
-        self.assertEqual(player.hwnd, 4242)
-        self.assertEqual(player.scale, 0)
-        self.assertEqual(player.volume, 50)
-        self.assertIs(player.media, self.runtime.media[0])
-        self.assertEqual(len(self.runtime.players), 1)
+        self.assertIsNotNone(window)
+        self.assertIn(("overrideredirect", True), window.calls)
+        self.assertIn(("geometry", "1920x1080-1920+0"), window.calls)
+        place_window.assert_called_once_with(window, bounds)
+        self.assertEqual(len(self.runtime.players), 2)
+        self.assertEqual(self.runtime.players[0].hwnd, 4242)
+        self.assertEqual(self.runtime.players[1].hwnd, 8181)
+        self.assertEqual(
+            self.runtime.media[1].options,
+            [":file-caching=300", ":no-audio"],
+        )
         self.assertTrue(self.renderer.is_playing)
-        self.assertFalse(self.renderer.is_paused)
 
-    def test_missing_display_renders_audio_video_directly_in_preview_host(self):
+    def test_closing_output_window_notifies_main_window_callback(self):
+        on_close = Mock()
+        self.start_renderer(on_window_close=on_close)
+
+        self.renderer._window.window_protocols["WM_DELETE_WINDOW"]()
+
+        on_close.assert_called_once_with()
+        self.assertTrue(self.renderer.is_playing)
+
+    def test_no_secondary_display_uses_only_the_app_preview(self):
+        with patch("services.video_renderer.os.name", "nt"):
+            self.start_renderer(bounds=None)
+
+        self.assertIsNone(self.renderer._window)
+        self.assertEqual(len(self.runtime.players), 1)
+        self.assertEqual(self.runtime.players[0].hwnd, 8181)
+        self.assertTrue(self.renderer.is_playing)
+
+    def test_closing_output_window_stops_video_when_no_callback_is_set(self):
+        self.start_renderer()
+        self.renderer._window.window_protocols["WM_DELETE_WINDOW"]()
+
+        self.assertFalse(self.renderer.is_playing)
+        self.assertIsNone(self.renderer._window)
+
+    def test_video_renders_in_app_without_opening_detached_window(self):
         handle = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
         handle.close()
         self.addCleanup(
@@ -290,10 +389,8 @@ class VlcProjectorRendererTests(unittest.TestCase):
         )
         with patch("services.video_renderer.os.name", "nt"), patch(
             "services.video_renderer.tk.Toplevel"
-        ) as create_window, patch(
-            "services.video_renderer.place_window_on_display"
-        ) as place:
-            self.renderer.start(handle.name, None, preview_hwnd=8181)
+        ) as create_window:
+            self.renderer.start(handle.name, None, 8181)
 
         player = self.runtime.players[0]
         self.assertEqual(len(self.runtime.players), 1)
@@ -306,7 +403,6 @@ class VlcProjectorRendererTests(unittest.TestCase):
         self.assertIsNone(self.renderer._window)
         self.assertTrue(self.renderer.is_playing)
         create_window.assert_not_called()
-        place.assert_not_called()
 
         self.renderer.stop()
         self.assertEqual(player.release_count, 1)
@@ -334,11 +430,11 @@ class VlcProjectorRendererTests(unittest.TestCase):
         )
         with patch("services.video_renderer.os.name", "nt"), patch(
             "services.video_renderer.tk.Toplevel", FakeWindow
-        ), patch("services.video_renderer.place_window_on_display"), patch(
+        ), patch(
             "time.sleep",
             side_effect=AssertionError("blocking wait"),
         ):
-            self.renderer.start(handle.name, (0, 0, 1920, 1080))
+            self.renderer.start(handle.name, None, 8181)
 
         self.assertTrue(self.renderer.is_playing)
         self.assertEqual(self.runtime.players[0].state_queries, 1)
@@ -364,9 +460,11 @@ class VlcProjectorRendererTests(unittest.TestCase):
         self.assertEqual(media.release_count, 1)
         self.assertEqual(window.destroy_count, 1)
         self.assertFalse(self.renderer.is_playing)
+        self.renderer.close()
+        self.assertEqual(window.destroy_count, 1)
 
-    def test_projector_and_muted_preview_bind_separate_hwnds(self):
-        self.start_renderer(preview_hwnd=8181)
+    def test_projector_output_and_app_preview_bind_separate_hwnds(self):
+        self.start_renderer()
 
         projector, preview = self.runtime.players
         self.assertEqual(projector.hwnd, 4242)
@@ -383,7 +481,7 @@ class VlcProjectorRendererTests(unittest.TestCase):
         self.assertEqual(preview.output_device_calls, [])
 
     def test_preview_audio_controls_do_not_mutate_projector_audio(self):
-        self.start_renderer(preview_hwnd=8181)
+        self.start_renderer()
 
         projector, preview = self.runtime.players
         self.assertFalse(projector.muted)
@@ -424,7 +522,7 @@ class VlcProjectorRendererTests(unittest.TestCase):
             return player
 
         self.runtime.create_player = create_player
-        self.start_renderer()
+        self.start_renderer(bounds=None)
 
         self.assertTrue(self.renderer.is_playing)
         self.assertEqual(len(self.runtime.players), 1)
@@ -438,7 +536,7 @@ class VlcProjectorRendererTests(unittest.TestCase):
             return player
 
         self.runtime.create_player = create_player
-        self.start_renderer()
+        self.start_renderer(bounds=None)
 
         self.assertTrue(self.renderer.is_playing)
         self.assertEqual(len(self.runtime.players), 1)
@@ -515,7 +613,7 @@ class VlcProjectorRendererTests(unittest.TestCase):
             return player
 
         self.runtime.create_player = create_player
-        self.start_renderer()
+        self.start_renderer(bounds=None)
 
         self.assertEqual(len(self.runtime.players), 2)
         self.assertEqual(self.runtime.players[0].release_count, 1)
@@ -523,9 +621,9 @@ class VlcProjectorRendererTests(unittest.TestCase):
 
     def test_default_output_unmute_and_volume_are_reapplied_on_replay(self):
         self.renderer.set_volume(0.35)
-        self.start_renderer()
+        self.start_renderer(bounds=None)
         first = self.runtime.players[0]
-        self.start_renderer()
+        self.start_renderer(bounds=None)
         second = self.runtime.players[1]
 
         for player in (first, second):
@@ -571,13 +669,13 @@ class VlcProjectorRendererTests(unittest.TestCase):
                 self.addCleanup(lambda path=handle.name: os.path.exists(path) and os.remove(path))
                 with patch('services.video_renderer.os.name', 'nt'), patch(
                     'services.video_renderer.tk.Toplevel', FakeWindow
-                ), patch('services.video_renderer.place_window_on_display'):
+                ):
                     with self.assertRaisesRegex(RuntimeError, message):
-                        renderer.start(handle.name, (0, 0, 1920, 1080))
+                        renderer.start(handle.name, None, 8181)
                 self.assertEqual(len(runtime.players), 2)
 
     def test_preview_drift_correction_and_single_pending_callback(self):
-        self.start_renderer(preview_hwnd=8181)
+        self.start_renderer()
         projector, preview = self.runtime.players
         self.assertEqual(len(self.root.scheduled), 1)
 
@@ -586,17 +684,17 @@ class VlcProjectorRendererTests(unittest.TestCase):
         projector.time, preview.time = 1000, 800
         _, callback, _ = self.root.scheduled.pop()
         callback()
-        self.assertEqual(preview.set_times, [])
+        self.assertEqual(preview.set_times, [1])
         self.assertEqual(len(self.root.scheduled), 1)
 
         projector.time, preview.time = 2000, 1200
         _, callback, _ = self.root.scheduled.pop()
         callback()
-        self.assertEqual(preview.set_times, [2000])
+        self.assertEqual(preview.set_times, [1, 2000])
         self.assertEqual(len(self.root.scheduled), 1)
 
     def test_stop_invalidates_sync_and_releases_both_players_once(self):
-        self.start_renderer(preview_hwnd=8181)
+        self.start_renderer()
         projector, preview = self.runtime.players
         projector_media, preview_media = self.runtime.media
 
@@ -611,7 +709,7 @@ class VlcProjectorRendererTests(unittest.TestCase):
             self.assertEqual(item.release_count, 1)
 
     def test_stop_does_not_block_waiting_for_vlc_state(self):
-        self.start_renderer(preview_hwnd=8181)
+        self.start_renderer()
         projector, preview = self.runtime.players
 
         for player in (projector, preview):
@@ -644,19 +742,20 @@ class VlcProjectorRendererTests(unittest.TestCase):
 
         self.runtime.create_player = create_player
         preview_error = Mock()
-        self.start_renderer(preview_hwnd=8181, on_preview_error=preview_error)
+        self.start_renderer(on_preview_error=preview_error)
 
         self.assertTrue(self.renderer.is_playing)
         self.assertIsNone(self.renderer._preview_player)
+        self.assertIsNotNone(self.renderer._window)
         _, callback, _ = self.root.scheduled.pop()
         callback()
         preview_error.assert_called_once()
 
     def test_start_stops_stale_player_before_replacement(self):
-        self.start_renderer()
+        self.start_renderer(bounds=None)
         stale_player = self.runtime.players[0]
         stale_media = self.runtime.media[0]
-        self.start_renderer()
+        self.start_renderer(bounds=None)
 
         self.assertEqual(stale_player.release_count, 1)
         self.assertEqual(stale_media.release_count, 1)
@@ -666,7 +765,7 @@ class VlcProjectorRendererTests(unittest.TestCase):
     def test_finished_and_error_events_are_marshaled_to_tk(self):
         finished = Mock()
         failed = Mock()
-        self.start_renderer(finished, failed)
+        self.start_renderer(finished, failed, bounds=None)
         manager = self.runtime.players[0].manager
 
         manager.callbacks['ended'](None)
@@ -681,10 +780,10 @@ class VlcProjectorRendererTests(unittest.TestCase):
 
     def test_stale_callback_is_blocked_after_replacement(self):
         finished = Mock()
-        self.start_renderer(on_finished=finished)
+        self.start_renderer(on_finished=finished, bounds=None)
         stale_callback = self.runtime.players[0].manager.callbacks['ended']
 
-        self.start_renderer()
+        self.start_renderer(bounds=None)
         stale_callback(None)
 
         for _, callback, _ in list(self.root.scheduled):
@@ -727,17 +826,15 @@ class VlcProjectorRendererTests(unittest.TestCase):
         ):
             self.assertFalse(renderer.available)
             with self.assertRaisesRegex(RuntimeError, 'missing runtime'):
-                renderer.start(video.name, (0, 0, 1920, 1080))
+                renderer.start(video.name, None, 8181)
 
-    def test_invalid_monitor_bounds_and_missing_file_are_rejected(self):
+    def test_missing_file_and_preview_host_are_rejected(self):
         with patch('services.video_renderer.os.name', 'nt'):
             with self.assertRaises(FileNotFoundError):
-                self.renderer.start('missing.mp4', (0, 0, 1920, 1080))
+                self.renderer.start('missing.mp4', None, 8181)
             with tempfile.NamedTemporaryFile(suffix='.mp4') as video:
-                with self.assertRaises(ValueError):
-                    self.renderer.start(video.name, (0, 0, 0, 1080))
                 with self.assertRaisesRegex(ValueError, "preview"):
-                    self.renderer.start(video.name, None)
+                    self.renderer.start(video.name, None, 0)
 
 if __name__ == '__main__':
     unittest.main()

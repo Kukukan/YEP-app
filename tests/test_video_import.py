@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from services.media_volume_service import MediaVolumeService
 from services.video_library import VideoLibrary
 from ui.main_window import MainWindow
 
@@ -36,6 +37,7 @@ class VideoImportTests(unittest.TestCase):
         window.video_playlist = [r"D:\media\first.mp4", r"D:\media\second.mp4"]
         window.current_video_index = 0
         window.current_video_path = r"D:\media\first.mp4"
+        window._active_video_path = None
         window.video_replay_paths = set()
         window.video_state = "selected"
         window.video_listbox = FakeListbox()
@@ -51,11 +53,18 @@ class VideoImportTests(unittest.TestCase):
         window.root = SimpleNamespace(after_cancel=Mock())
         window._video_generation = 0
         window._video_replay_callback = None
-        window.projector_renderer = SimpleNamespace(is_playing=False, is_paused=False)
+        window.projector_renderer = SimpleNamespace(
+            is_playing=False,
+            is_paused=False,
+            set_volume=Mock(),
+        )
+        window.volume_service = MediaVolumeService(
+            SimpleNamespace(available=False, set_volume=Mock()),
+            window.projector_renderer,
+        )
         window._updating_video_list = False
 
-        with patch("ui.main_window.messagebox.askokcancel", return_value=True):
-            window.on_video_select(None)
+        window.on_video_select(None)
 
         self.assertEqual(window.current_video_index, 1)
         self.assertEqual(window.current_video_path, r"D:\media\second.mp4")
@@ -73,6 +82,7 @@ class VideoImportTests(unittest.TestCase):
     def test_import_copies_video_and_uses_a_unique_name_on_collision(self):
         window = MainWindow.__new__(MainWindow)
         window.current_video_path = None
+        window._active_video_path = None
         window.video_state = "idle"
         window.video_label = SimpleNamespace(
             config=lambda **kwargs: None,
@@ -91,6 +101,11 @@ class VideoImportTests(unittest.TestCase):
         window.projector_renderer = SimpleNamespace(
             is_playing=False,
             is_paused=False,
+            set_volume=Mock(),
+        )
+        window.volume_service = MediaVolumeService(
+            SimpleNamespace(available=False, set_volume=Mock()),
+            window.projector_renderer,
         )
 
         with tempfile.TemporaryDirectory() as source_folder:

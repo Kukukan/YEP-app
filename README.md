@@ -42,15 +42,32 @@ EXE trên máy Windows sạch trước khi gửi cho khách hàng.
 - `app.py`: composition root, nối các service với UI và khởi chạy app.
 - `config.py`: xác định thư mục media cạnh app và tương thích với thư viện cũ.
 - `ui/main_window.py`: dựng giao diện, nhận thao tác và cập nhật trạng thái hiển thị.
+- `ui/components/`: các panel giao diện độc lập cho session, media, điều khiển,
+  tải nhạc và footer.
+- `ui/download_view.py`: hiển thị tiến độ, kết quả và lỗi của quy trình tải nhạc.
+- `ui/keyboard_shortcuts.py`: gắn hotkey ứng dụng vào các thao tác UI.
+- `ui/music_playlist_view.py`: trình bày playlist theo session và ánh xạ hàng hiển
+  thị về đúng vị trí track trong thư viện.
+- `ui/video_state_view.py`: trình bày trạng thái phát và nút lặp video.
 - `domain.py`: cấu hình session, kiểu dữ liệu và quy tắc playlist/thời lượng.
+- `controllers/download_controller.py`: điều phối quy trình tải nhạc và cập nhật
+  tiến độ qua view.
+- `controllers/media_playback_controller.py`: điều phối video, tạm dừng/khôi
+  phục nhạc và định tuyến âm lượng.
+- `controllers/music_library_scan_controller.py`: quét thư viện nhạc nền và
+  bỏ qua kết quả quét đã cũ.
 - `controllers/playback_controller.py`: xử lý lệnh phát/tạm dừng/dừng và thời điểm hết bài.
 - `services/audio_service.py`: phát nhạc streaming bằng libVLC, không giải mã
   toàn bộ MP3 vào RAM.
+- `services/music_download_service.py`: tìm nguồn, chọn và tải nhạc vào session.
+- `services/media_volume_service.py`: giữ volume Nhạc/Video độc lập, chuẩn hóa
+  mức volume và định tuyến thay đổi tới đúng audio/video output.
 - `services/music_library.py`: đọc thời lượng và ánh xạ file nhạc theo session.
 - `services/video_library.py`: quét, import và sao chép video vào thư viện.
 - `services/vlc_runtime.py`: phát hiện và khởi tạo một runtime VLC dùng chung.
-- `services/video_renderer.py`: tạo cửa sổ projector borderless và để libVLC
-  render audio/video đồng bộ trực tiếp vào HWND, không chuyển frame RGB qua Python.
+- `services/video_renderer.py`: phát video lên màn hình phụ đồng thời giữ
+  preview trong app; nếu không có màn hình phụ thì phát trong app, không chuyển
+  frame RGB qua Python.
 - `services/display_service.py`: phát hiện màn hình phụ trên Windows.
 - `tests/`: unit tests và smoke tests chạy độc lập khỏi app core.
 
@@ -140,18 +157,28 @@ Trong app này chỉ cần:
   `media/videos` và đưa vào danh sách, không tự phát. App cũng tự quét video đã
   có sẵn trong thư mục này và các thư mục con, với định dạng
   `MP4/MOV/MKV/AVI/M4V/WEBM/WMV/MPEG/MPG`.
-- Chọn video trong danh sách rồi bấm `▶ Phát Video`. Nếu có màn hình thứ hai
-  được Windows đặt ở chế độ Extend, video chạy borderless đúng physical bounds
-  trên màn hình đó, giữ tỉ lệ hình và nền đen, còn app điều khiển vẫn ở màn
-  laptop. Nếu không tìm thấy màn hình thứ hai, video phát trực tiếp trong khung
-  preview của app. Live preview chỉ tắt khi video đang chiếu trên màn hình phụ.
+- Chọn video trong danh sách rồi bấm `▶ Phát Video`. Khi Windows dùng chế độ
+  Extend và có màn hình phụ, video tự phát toàn màn hình trên màn hình phụ,
+  đồng thời preview vẫn hiển thị trong app. Nếu không có màn hình phụ, video
+  chỉ hiển thị trong preview của app. Dừng video sẽ đóng đầu ra màn hình phụ.
+- Khung trạng thái trong bảng điều khiển đổi theo media đang chọn; nút phát
+  nhạc luôn ghi rõ `PHÁT NHẠC`, còn điều khiển video nằm dưới khung preview.
 - Tiếng video phát qua đầu ra âm thanh mặc định Windows. Hãy đặt loa kéo làm
   thiết bị phát mặc định trong Windows trước khi chạy video; thanh âm lượng
   trong app điều chỉnh tiếng video.
 - Nhạc nền đang phát sẽ tạm dừng khi video bắt đầu và tự tiếp tục khi video
-  dừng hoặc kết thúc. Video hết sẽ chờ thao tác; dùng `⏭ Kế tiếp` để phát clip
-  sau, `⏮ Trước` để quay lại, `⏸ Tạm dừng Video` để tạm dừng/tiếp tục.
+  dừng hoặc kết thúc. Trong lúc một clip đang chiếu, chọn clip khác chỉ chuẩn
+  bị clip đó; clip hiện tại không bị ngắt. Bấm nút phát để chuyển sang clip đã
+  chọn. Video hết sẽ chờ thao tác; dùng `⏭ Kế tiếp` để chọn clip sau,
+  `⏮ Trước` để quay lại, `⏸ Tạm dừng Video` để tạm dừng/tiếp tục.
 - Bấm `DỪNG VIDEO (Esc)` để dừng video và trở về màn hình app.
-- Trên Windows, nếu một ứng dụng khác đang phát âm thanh, nhạc YEP sẽ tự tạm
-  dừng và tiếp tục khi ứng dụng đó ngừng phát. Việc phát hiện được kiểm tra
-  định kỳ khoảng mỗi giây.
+- Nhạc YEP và âm thanh từ ứng dụng khác có thể phát đồng thời qua Windows
+  shared audio output. Để MC nói trên nhạc, nối laptop vào LINE/AUX của mixer
+  hoặc loa PA, cắm mic vào ngõ MIC riêng và bật chức năng Talkover/Auto Ducking
+  trên mixer/loa nếu có. YEP không nhận tín hiệu mic nên không tự duck theo
+  giọng nói; việc này thuộc mixer/loa. Nếu cần ducking bằng phần mềm, OBS có
+  thể dùng Compressor với microphone làm Sidechain/Ducking Source
+  ([OBS Compressor](https://obsproject.com/kb/compressor-filter)).
+- Cửa sổ preview nổi dùng một VLC player không tiếng riêng để giữ nguyên video
+  và âm thanh đang phát trong app; khi đóng cửa sổ nổi, app tiếp tục phát như
+  cũ.

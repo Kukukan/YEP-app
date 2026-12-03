@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from domain import (
+    DownloadResult,
     MAX_SESSION_DURATION_SECONDS,
     Session,
     Track,
@@ -28,7 +29,6 @@ from services.free_music_sources import (
     FreeMusicSourceSearcher,
     MusicCandidate,
 )
-from controllers.download_controller import DownloadResult
 
 try:
     import yt_dlp
@@ -1022,3 +1022,23 @@ class MusicDownloadService:
             if ext in _PLAYABLE_EXTS:
                 result.append(full_path)
         return result
+
+
+def create_music_download_service(
+    track_validator: TrackValidator,
+) -> MusicDownloadService:
+    try:
+        import truststore
+    except ImportError:
+        pass
+    else:
+        truststore.inject_into_ssl()
+    return MusicDownloadService(track_validator)
+
+
+def get_ffmpeg_path() -> str:
+    import imageio_ffmpeg
+
+    path = imageio_ffmpeg.get_ffmpeg_exe()
+    os.environ["IMAGEIO_FFMPEG_EXE"] = path
+    return path

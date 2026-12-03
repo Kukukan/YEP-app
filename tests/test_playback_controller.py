@@ -118,6 +118,29 @@ class PlaybackControllerTests(unittest.TestCase):
 
         self.assertEqual(self.audio.calls.count(("volume", 0.4)), 3)
 
+    def test_delayed_volume_retry_uses_music_level_restored_after_video(self):
+        music_volume = [0.3]
+        self.audio.volume_ready = False
+        controller = PlaybackController(
+            self.audio,
+            lambda delay, callback: self.scheduled.append((delay, callback)),
+            lambda: self.finished.append(True),
+            lambda mode, elapsed, error: self.early_stops.append(
+                (mode, elapsed, error)
+            ),
+            self.errors.append,
+            volume_provider=lambda: music_volume[0],
+        )
+
+        controller.start("track.mp3", 0.3, 180)
+        delayed_apply = self.scheduled[-2][1]
+        music_volume[0] = 0.45
+        self.audio.volume_ready = True
+
+        delayed_apply()
+
+        self.assertEqual(self.audio.calls[-1], ("volume", 0.45))
+
     def test_exhausted_volume_retry_reports_an_error(self):
         self.audio.volume_ready = False
         self.controller.start("track.mp3", 0.4, 180)

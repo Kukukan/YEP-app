@@ -3,7 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from domain import SESSIONS
+from services.media_volume_service import MediaVolumeService
 from ui.main_window import MainWindow
+from ui.music_playlist_view import MusicPlaylistView
 
 
 class FakeListbox:
@@ -29,7 +31,6 @@ class TrackListMappingTests(unittest.TestCase):
         self.window = MainWindow.__new__(MainWindow)
         self.window.current_session = "game1"
         self.window.current_track_idx = 1
-        self.window.visible_track_indices = [1, 4]
         self.window.local_files = {
             "game1": [
                 None,
@@ -41,11 +42,22 @@ class TrackListMappingTests(unittest.TestCase):
             ]
         }
         self.window.track_listbox = FakeListbox((1,))
+        self.window.music_playlist_view = MusicPlaylistView(
+            None,
+            {},
+            self.window.track_listbox,
+            SESSIONS,
+        )
+        self.window.music_playlist_view.visible_track_indices = [1, 4]
         self.window.playback_controller = SimpleNamespace(is_active=False)
-        self.window._external_audio_detector = None
-        self.window._external_audio_active = False
+        self.window.volume_service = MediaVolumeService(
+            SimpleNamespace(available=True, set_volume=Mock(return_value=True)),
+            SimpleNamespace(set_volume=Mock()),
+        )
+        self.window.media_playback_controller = SimpleNamespace(
+            cancel_music_resume=Mock(),
+        )
         self.window.now_playing = SimpleNamespace(config=lambda **kwargs: None)
-        self.window._updating_track_list = False
 
     def test_selection_and_next_previous_skip_missing_track_slots(self):
         self.window.on_track_select(None)
@@ -60,8 +72,9 @@ class TrackListMappingTests(unittest.TestCase):
         self.assertEqual(self.window.track_listbox.curselection(), (1,))
 
     def test_navigation_does_nothing_when_no_tracks_are_available(self):
-        self.window.visible_track_indices = []
+        self.window.music_playlist_view.visible_track_indices = []
         self.window.track_listbox = FakeListbox()
+        self.window.music_playlist_view.track_listbox = self.window.track_listbox
 
         self.window.next_track()
         self.window.prev_track()
@@ -75,9 +88,9 @@ class TrackListMappingTests(unittest.TestCase):
         self.window.track_listbox.selection = (0,)
         self.window.current_track_idx = 1
 
-        self.window._updating_track_list = True
+        self.window.music_playlist_view.is_updating = True
         self.window.on_track_select(None)
-        self.window._updating_track_list = False
+        self.window.music_playlist_view.is_updating = False
         self.window.on_track_select(None)
 
         self.window._stop_active_music.assert_not_called()
@@ -158,9 +171,10 @@ class TrackListMappingTests(unittest.TestCase):
                 "06_auto_Quiz Finale Theta.mp3",
             ]
         }
-        self.window.visible_track_indices = list(range(8))
+        self.window.music_playlist_view.visible_track_indices = list(range(8))
         self.window.current_track_idx = 6
         self.window.track_listbox = FakeListbox((6,))
+        self.window.music_playlist_view.track_listbox = self.window.track_listbox
 
         self.window.next_track()
         self.assertEqual(self.window.current_track_idx, 7)

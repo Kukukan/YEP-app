@@ -3,7 +3,8 @@ import threading
 import unittest
 from unittest.mock import Mock
 
-from controllers.download_controller import DownloadController, DownloadResult
+from controllers.download_controller import DownloadController
+from domain import DownloadResult
 
 
 class FakeDownloader:

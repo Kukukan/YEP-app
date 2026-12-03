@@ -1,5 +1,4 @@
 import os
-import queue
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -92,10 +91,6 @@ class MainWindowMediaRefreshTests(unittest.TestCase):
     def make_window(self):
         window = MainWindow.__new__(MainWindow)
         window._closed = False
-        window._music_scan_generation = 0
-        window._music_scan_running = False
-        window._music_scan_results = queue.Queue()
-        window._music_scan_callback = None
         window._media_watcher = Mock()
         window._music_fingerprint = (("game1/first.mp3", 1, 10),)
         window._video_fingerprint = (("first.mp4", 1, 10),)
@@ -111,6 +106,7 @@ class MainWindowMediaRefreshTests(unittest.TestCase):
         window.playback_controller = SimpleNamespace(is_active=False)
         window.update_session_ui = Mock()
         window.stop_music = Mock()
+        window.set_status = Mock()
         window.refresh_video_playlist_ui = Mock()
         return window
 
@@ -138,7 +134,7 @@ class MainWindowMediaRefreshTests(unittest.TestCase):
         durations = {"game1": [190, 200]}
         window.current_track_idx = 1
 
-        window._apply_music_scan(0, files, durations)
+        window._apply_music_scan(files, durations)
         self.assertEqual(window.current_track_idx, 1)
         window.update_session_ui.assert_called_once_with()
 
@@ -146,7 +142,6 @@ class MainWindowMediaRefreshTests(unittest.TestCase):
         window = self.make_window()
 
         window._apply_music_scan(
-            0,
             {"game1": ["first.mp3", "second.mp3"]},
             {"game1": [180, 200]},
             window._music_fingerprint,
@@ -158,7 +153,6 @@ class MainWindowMediaRefreshTests(unittest.TestCase):
         window.local_files = {"game1": ["new.mp3", "second.mp3"]}
         window.current_track_idx = 1
         window._apply_music_scan(
-            0,
             {"game1": ["new.mp3"]},
             {"game1": [190]},
         )
@@ -170,7 +164,6 @@ class MainWindowMediaRefreshTests(unittest.TestCase):
         window.playback_controller = SimpleNamespace(is_active=True)
 
         window._apply_music_scan(
-            0,
             {"game1": ["second.mp3"]},
             {"game1": [200]},
         )
@@ -179,31 +172,15 @@ class MainWindowMediaRefreshTests(unittest.TestCase):
         self.assertEqual(window.current_track_idx, 0)
         self.assertEqual(window.get_current_filepath(), "second.mp3")
 
-    def test_stale_music_scan_is_discarded(self):
+    def test_bootstrap_scan_completion_starts_media_watcher(self):
         window = self.make_window()
-        window._music_scan_generation = 2
-        window._start_music_scan = Mock()
-
         window._apply_music_scan(
-            1,
-            {"game1": ["stale.mp3"]},
-            {"game1": [999]},
-        )
-
-        self.assertEqual(window.local_files["game1"], ["first.mp3", "second.mp3"])
-        window.update_session_ui.assert_not_called()
-        window._start_music_scan.assert_called_once_with()
-
-    def test_bootstrap_scan_starts_watcher_only_after_apply(self):
-        window = self.make_window()
-        window.set_status = Mock()
-
-        window._apply_music_scan(
-            0,
             {"game1": ["first.mp3"]},
             {"game1": [180]},
             (("game1/first.mp3", 2, 20),),
         )
+        window._media_watcher.start.reset_mock()
+        window._on_music_scan_complete()
 
         self.assertEqual(window._music_fingerprint, (("game1/first.mp3", 2, 20),))
         window._media_watcher.start.assert_called_once_with()

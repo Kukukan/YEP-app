@@ -16,12 +16,14 @@ class PlaybackController:
         on_track_finished: Callable[[], None],
         on_early_stop: Callable[[object, float, Optional[str]], None],
         on_error: Callable[[Exception], None],
+        volume_provider: Optional[Callable[[], float]] = None,
     ):
         self.audio = audio
         self.schedule = schedule
         self.on_track_finished = on_track_finished
         self.on_early_stop = on_early_stop
         self.on_error = on_error
+        self.volume_provider = volume_provider
         self.is_playing = False
         self.is_paused = False
         self.track_started_at = None
@@ -143,7 +145,12 @@ class PlaybackController:
         if generation != self._check_generation or not self.is_active:
             return
         try:
-            if self.audio.set_volume(self._volume):
+            volume = (
+                self.volume_provider()
+                if self.volume_provider is not None
+                else self._volume
+            )
+            if self.audio.set_volume(volume):
                 return
         except Exception as error:
             self.on_error(error)

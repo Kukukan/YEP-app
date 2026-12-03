@@ -1,17 +1,8 @@
 import os
 import threading
-from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Protocol
+from typing import Callable, Dict, Optional, Protocol
 
-from domain import Session
-
-
-@dataclass
-class DownloadResult:
-    successful_tracks: int
-    failed_tracks: List[str]
-    last_error: str
-    errors: List[str]
+from domain import DownloadResult, Session
 
 
 class MusicDownloader(Protocol):

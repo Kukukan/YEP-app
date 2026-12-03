@@ -1,5 +1,6 @@
 """Session configuration and business rules for the music controller."""
 
+from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple, TypedDict
 
 
@@ -20,6 +21,14 @@ class Session(TypedDict):
     color: str
     default_volume: int
     tracks: List[Track]
+
+
+@dataclass
+class DownloadResult:
+    successful_tracks: int
+    failed_tracks: List[str]
+    last_error: str
+    errors: List[str]
 
 
 PLAYBACK_START_GRACE_SECONDS = 5

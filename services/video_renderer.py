@@ -21,7 +21,7 @@ class ProjectorRenderer(Protocol):
     def is_paused(self) -> bool: ...
     @property
     def is_native_repeat_active(self) -> bool: ...
-    def start(self, path: str, bounds: Optional[DisplayBounds], preview_hwnd: Optional[int] = None, repeat: bool = False, on_finished: Optional[Callable[[], None]] = None, on_error: Optional[Callable[[Exception], None]] = None, on_preview_error: Optional[Callable[[Exception], None]] = None) -> None: ...
+    def start(self, path: str, bounds: Optional[DisplayBounds], preview_hwnd: int, repeat: bool = False, on_finished: Optional[Callable[[], None]] = None, on_error: Optional[Callable[[Exception], None]] = None, on_preview_error: Optional[Callable[[Exception], None]] = None, on_window_close: Optional[Callable[[], None]] = None) -> None: ...
     def pause(self) -> None: ...
     def resume(self) -> None: ...
     def stop(self) -> None: ...
@@ -30,7 +30,7 @@ class ProjectorRenderer(Protocol):
 
 
 class VlcProjectorRenderer:
-    """Render video into a native host while keeping audio in libVLC."""
+    """Render video to a second display and keep an in-app preview."""
 
     LOCAL_FILE_CACHE_MS = 300
     PREVIEW_SYNC_INTERVAL_MS = 750
@@ -49,6 +49,8 @@ class VlcProjectorRenderer:
         self._playing = False
         self._paused = False
         self._volume = 0.5
+        self._path = None
+        self._preview_hwnd = None
         self._sync_callback = None
         self._generation = 0
         self._native_repeat_active = False
@@ -73,11 +75,12 @@ class VlcProjectorRenderer:
         self,
         path,
         bounds: Optional[DisplayBounds],
-        preview_hwnd=None,
+        preview_hwnd,
         repeat=False,
         on_finished=None,
         on_error=None,
         on_preview_error=None,
+        on_window_close=None,
     ) -> None:
         self.stop()
         if not self.available:
@@ -85,37 +88,43 @@ class VlcProjectorRenderer:
             raise RuntimeError(f"Video libVLC không khả dụng: {detail or 'thiếu runtime/DLL/plugins'}")
         if not path or not os.path.isfile(path):
             raise FileNotFoundError(path)
-        if bounds is None and not preview_hwnd:
-            raise ValueError("Thiếu vùng preview trong ứng dụng khi không có màn hình phụ")
+        if not preview_hwnd:
+            raise ValueError("Thiếu vùng preview trong ứng dụng")
         if bounds is not None and (bounds[2] <= 0 or bounds[3] <= 0):
             raise ValueError("Monitor bounds are invalid")
 
-        if bounds is None:
-            window_handle = preview_hwnd
-        else:
+        self._native_repeat_active = bool(repeat)
+        self._path = path
+        self._preview_hwnd = preview_hwnd
+        generation = self._generation
+        output_hwnd = preview_hwnd
+        if bounds is not None:
             window = tk.Toplevel(self._root)
-            window.withdraw()
+            self._window = window
             window.configure(bg="black")
             window.overrideredirect(True)
-            window.attributes("-topmost", True)
-            window.update_idletasks()
-            place_window_on_display(window, bounds)
+            window.protocol(
+                "WM_DELETE_WINDOW",
+                on_window_close or self.stop,
+            )
+            window.geometry(
+                f"{bounds[2]}x{bounds[3]}"
+                f"{bounds[0]:+d}{bounds[1]:+d}"
+            )
             window.deiconify()
             window.update_idletasks()
-            self._window = window
-            window_handle = window.winfo_id()
+            place_window_on_display(window, bounds)
+            output_hwnd = window.winfo_id()
 
-        self._native_repeat_active = bool(repeat)
-        generation = self._generation
         self._start_projector(
             path,
-            window_handle,
+            output_hwnd,
             generation,
             repeat,
             on_finished,
             on_error,
         )
-        if bounds is not None and preview_hwnd:
+        if bounds is not None:
             self._start_preview(
                 path,
                 preview_hwnd,
@@ -195,7 +204,7 @@ class VlcProjectorRenderer:
         generation,
         repeat,
         on_preview_error,
-    ) -> None:
+    ) -> bool:
         try:
             player, media = self._create_player(
                 path,
@@ -203,17 +212,24 @@ class VlcProjectorRenderer:
                 no_audio=True,
                 repeat=repeat,
             )
+            current_time = self._player.get_time() if self._player is not None else -1
             if player.play() == -1:
                 raise RuntimeError("libVLC không thể bắt đầu preview")
+            if current_time >= 0:
+                player.set_time(current_time)
+            if self._paused:
+                player.set_pause(1)
             self._preview_player = player
             self._preview_media = media
             self._schedule_preview_sync(generation)
+            return True
         except Exception as error:
             if 'player' in locals():
                 self._release_player(player, media)
             self._preview_player = self._preview_media = None
             if on_preview_error:
                 self._root.after(0, lambda failure=error: on_preview_error(failure))
+            return False
 
     def _prepare_projector_audio(self, player) -> None:
         """Use the current shared Windows output and ensure projector audio is audible."""
@@ -395,6 +411,8 @@ class VlcProjectorRenderer:
         window = self._window
         self._window = None
         self._playing = self._paused = False
+        self._path = None
+        self._preview_hwnd = None
         self._release_preview()
         self._release_projector()
         if window is not None:
@@ -402,6 +420,9 @@ class VlcProjectorRenderer:
                 window.destroy()
             except tk.TclError:
                 pass
+
+    def close(self) -> None:
+        self.stop()
 
     def _cancel_preview_sync(self) -> None:
         if self._sync_callback is not None:
@@ -457,6 +478,3 @@ class VlcProjectorRenderer:
                     player.release()
         if media is not None:
             media.release()
-
-    def close(self) -> None:
-        self.stop()
